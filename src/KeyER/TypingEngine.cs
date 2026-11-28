@@ -5,7 +5,7 @@ public enum TypingOutcome { Idle, Running, Completed, Cancelled, FocusLost, Fail
 public sealed class TargetWindowChangedException : Exception
 {
     public TargetWindowChangedException()
-        : base("Активное окно или поле ввода изменилось. Набор остановлен, чтобы не вводить текст не туда.") { }
+        : base("Активное окно изменилось или потерян фокус поля ввода. Набор остановлен, чтобы не вводить текст не туда.") { }
 }
 
 public sealed class UnexpectedModifierException : Exception
