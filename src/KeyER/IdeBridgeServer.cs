@@ -10,7 +10,7 @@ namespace KeyER;
 /// </summary>
 internal sealed class IdeBridgeServer : IDisposable
 {
-    internal const string PipeName = "KeyER.IdeBridge.v2";
+    internal const string PipeName = "KeyER.IdeBridge.v3";
     private const int MaxMessageChars = 2_000_000;
     private readonly CancellationTokenSource _shutdown = new();
     private readonly SemaphoreSlim _sendGate = new(1, 1);

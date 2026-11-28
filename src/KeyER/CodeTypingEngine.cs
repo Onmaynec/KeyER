@@ -86,10 +86,10 @@ internal sealed partial class HumanizerPlanner
                     if (hesitation > 0)
                         await PauseAsync(hesitation, token);
 
-                    // Mistakes are restricted to identifier/keyword letters. No
+                    // Mistakes are restricted to identifier letters. No
                     // syntax, indentation, literal or comment is deliberately corrupted.
                     if (profile.TypoPercent > 0 &&
-                        part.Kind is CodeAnalyzer.TokenKind.Identifier or CodeAnalyzer.TokenKind.Keyword &&
+                        part.Kind == CodeAnalyzer.TokenKind.Identifier &&
                         CanMistype(c) && motor.ShouldMistype(c, previousSource,
                             part.Text.Length, profile.TypoPercent))
                     {

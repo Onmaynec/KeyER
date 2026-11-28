@@ -1,4 +1,4 @@
-# KeyER — устройство приложения (1.3.0)
+# KeyER — устройство приложения (1.4.0)
 
 ## Технологии
 
@@ -16,7 +16,7 @@
 | Жизненный цикл | SessionLifecycle, SessionLease |
 | Устройство ввода | TypingEngine, ITypingDevice, WindowsTypingDevice, Native, TargetCompatibility |
 | Text | HumanTextEngine, HumanReview, UnicodeElements |
-| Code | CodeAnalyzer, CodeTypingEngine |
+| Code | CodeAnalyzer, CodeLexicalScanner, CodeKeywords, CodeTypingEngine |
 | Humanizer | TypingPlan, HumanizerPlanner, HumanMotorModel, HumanBehaviorModel, KeyboardLayouts |
 | Симуляция | PlanSimulator, MainForm.PlanPreview |
 | Интеграции | IdeBridgeServer, VisualStudioDteSession, extensions/vscode |
@@ -55,13 +55,14 @@ Code строит лексический план, не меняющий исх�
 
 ## Интеграции IDE
 
-Проверяемый Code — опциональный режим, только для пустого документа.
-VS Code Extension 1.2.1 и 1.3.0 работают с каналом KeyER.IdeBridge.v2,
-ограниченным текущим пользователем Windows. Подготовка и сверка
-используют sessionId; inspect не меняет документ, complete проверяет
-версию документа перед разрешённой правкой. DTE проверяет идентичность
-документа Visual Studio и содержимое перед правкой; COM-вызовы выполняются
-на STA-потоках. Операция, уже принятая IDE, не является обратимой автоматически.
+Проверяемый Code — опциональный режим, по умолчанию пустой документ.
+VS Code 1.4.0 использует канал KeyER.IdeBridge.v3 (CurrentUserOnly).
+Расширение range-session отслеживает вставку, защищает префикс/суффикс,
+версию и хеш исходника. inspect читает; complete требует идентификатор
+сверки и ту же версию и вносит только минимальную разрешённую правку.
+DTE читает пустой документ Visual Studio на STA-потоках без записи:
+COM не гарантирует атомарное условие версии. Операция, уже принятая IDE,
+автоматически не откатывается. См. [Code Intelligence 2.0](CODE_INTELLIGENCE_2.md).
 
 ## Приватность и данные
 

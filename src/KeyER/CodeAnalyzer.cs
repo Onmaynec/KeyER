@@ -4,7 +4,7 @@ namespace KeyER;
 /// Conservative, lossless lexical analysis for a Code typing plan.
 /// This is NOT a compiler AST. No source transformation is performed.
 /// </summary>
-internal static class CodeAnalyzer
+internal static partial class CodeAnalyzer
 {
     internal enum Language
     {
@@ -14,7 +14,10 @@ internal static class CodeAnalyzer
 
     internal enum TokenKind { Whitespace, Identifier, Keyword, Number, String, Comment, Operator, Punctuation, Markup }
     internal enum LineKind { Blank, Comment, Import, Type, Function, Control, Return, Declaration, Markup, Block, Statement }
-    internal sealed record Token(int Offset, string Text, TokenKind Kind);
+    internal sealed record Token(int Offset, string Text, TokenKind Kind)
+    {
+        public int End => Offset + Text.Length;
+    }
     internal sealed record Line(int Number, int Offset, string Text, int Indent, int Depth,
         LineKind Kind, IReadOnlyList<Token> Tokens);
     internal sealed record Plan(Language Language, IReadOnlyList<Line> Lines)
@@ -146,7 +149,11 @@ internal static class CodeAnalyzer
         if (first is null) return LineKind.Blank;
         if (first.Kind == TokenKind.Comment) return LineKind.Comment;
         if (language is Language.Html or Language.Xml) return LineKind.Markup;
-        var trimmed = line.TrimStart();
+        if (first.Kind == TokenKind.String) return LineKind.Statement;
+        // Never interpret a brace or parenthesis inside a literal/comment as
+        // a declaration or block delimiter.
+        var significant = tokens.Where(t => t.Kind is not (TokenKind.Whitespace or TokenKind.Comment or TokenKind.String)).ToArray();
+        var trimmed = string.Concat(significant.Select(t => t.Text));
         var word = first.Text;
 
         if (trimmed.StartsWith("#include", StringComparison.Ordinal) ||
@@ -154,12 +161,12 @@ internal static class CodeAnalyzer
             word is "using" or "import" or "from" or "use" or "package")
             return LineKind.Import;
 
-        if (tokens.Where(t => t.Kind is TokenKind.Identifier or TokenKind.Keyword).Any(
+        if (significant.Where(t => t.Kind == TokenKind.Keyword).Any(
             t => t.Text is "class" or "struct" or "interface" or "enum" or "trait" or "record"))
             return LineKind.Type;
 
         if (word is "def" or "function" or "fn" or "func" ||
-            (trimmed.Contains('(') && trimmed.Contains(')') &&
+            (significant.Any(t => t.Text == "(") && significant.Any(t => t.Text == ")") &&
              (trimmed.EndsWith('{') || trimmed.EndsWith("=>", StringComparison.Ordinal)) &&
              !new[] { "if", "for", "while", "switch", "catch" }.Contains(word)))
             return LineKind.Function;
@@ -182,118 +189,4 @@ internal static class CodeAnalyzer
         return LineKind.Statement;
     }
 
-    private sealed class Scanner(Language language)
-    {
-        private bool _blockComment;
-        private string? _multilineString;
-
-        private bool HashComments => language is Language.Python or Language.Shell or Language.Ruby or Language.PowerShell;
-        private bool DashComments => language == Language.Sql;
-        private bool HtmlComments => language is Language.Html or Language.Xml;
-        private bool CStyleComments => language is not (Language.Python or Language.Shell or Language.Ruby or Language.PowerShell or Language.Html or Language.Xml);
-
-        internal IReadOnlyList<Token> Tokenize(string line)
-        {
-            var list = new List<Token>();
-            var i = 0;
-            var start = 0;
-            while (i < line.Length)
-            {
-                start = i;
-                if (_multilineString is not null)
-                {
-                    var end = line.IndexOf(_multilineString, i, StringComparison.Ordinal);
-                    i = end < 0 ? line.Length : end + _multilineString.Length;
-                    Add(TokenKind.String);
-                    if (end >= 0) _multilineString = null;
-                    continue;
-                }
-
-                if (_blockComment)
-                {
-                    var marker = HtmlComments ? "-->" : "*/";
-                    var end = line.IndexOf(marker, i, StringComparison.Ordinal);
-                    i = end < 0 ? line.Length : end + marker.Length;
-                    Add(TokenKind.Comment);
-                    if (end >= 0) _blockComment = false;
-                    continue;
-                }
-
-                if (char.IsWhiteSpace(line[i]))
-                {
-                    while (i < line.Length && char.IsWhiteSpace(line[i])) i++;
-                    Add(TokenKind.Whitespace);
-                    continue;
-                }
-
-                if (HtmlComments && Starts("<!--")) { _blockComment = true; continue; }
-                if (CStyleComments && Starts("/*")) { _blockComment = true; continue; }
-                if ((CStyleComments && Starts("//")) ||
-                    (HashComments && Starts("#")) || (DashComments && Starts("--")))
-                {
-                    i = line.Length;
-                    Add(TokenKind.Comment);
-                    continue;
-                }
-
-                if (language == Language.Python && (Starts("'''") || Starts("\"\"\"")))
-                {
-                    var marker = line.Substring(i, 3);
-                    var end = line.IndexOf(marker, i + 3, StringComparison.Ordinal);
-                    i = end < 0 ? line.Length : end + 3;
-                    if (end < 0) _multilineString = marker;
-                    Add(TokenKind.String);
-                    continue;
-                }
-
-                if (line[i] is '\'' or '"' or '`')
-                {
-                    var quote = line[i++];
-                    var closed = false;
-                    while (i < line.Length)
-                    {
-                        if (line[i] == '\\' && i + 1 < line.Length) { i += 2; continue; }
-                        if (line[i++] == quote) { closed = true; break; }
-                    }
-                    if (!closed && quote == '`') _multilineString = "`";
-                    Add(TokenKind.String);
-                    continue;
-                }
-
-                if (language is Language.Html or Language.Xml)
-                {
-                    i++;
-                    while (i < line.Length && line[i] != '<' &&
-                        line[i] != '>' && !char.IsWhiteSpace(line[i])) i++;
-                    Add(TokenKind.Markup);
-                    continue;
-                }
-
-                if (line[i] == '_' || char.IsLetter(line[i]))
-                {
-                    i++;
-                    while (i < line.Length && (line[i] == '_' || char.IsLetterOrDigit(line[i]))) i++;
-                    var word = line.Substring(start, i - start);
-                    Add(Keywords.Contains(word) ? TokenKind.Keyword : TokenKind.Identifier);
-                    continue;
-                }
-
-                if (char.IsDigit(line[i]))
-                {
-                    i++;
-                    while (i < line.Length && (char.IsLetterOrDigit(line[i]) || line[i] is '_' or '.')) i++;
-                    Add(TokenKind.Number);
-                    continue;
-                }
-
-                i++;
-                Add("()[]{};,:".Contains(line[start]) ? TokenKind.Punctuation : TokenKind.Operator);
-            }
-            return list;
-
-            bool Starts(string marker) => line.AsSpan(i).StartsWith(marker, StringComparison.Ordinal);
-            void Add(TokenKind kind) =>
-                list.Add(new Token(start, line.Substring(start, i - start), kind));
-        }
-    }
 }

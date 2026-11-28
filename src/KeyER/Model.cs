@@ -28,6 +28,8 @@ public sealed class TypingProfile
     public bool ClearAutoIndent { get; set; } = false;
     // Opt-in: verified typing only works in blank Visual Studio / VS Code editors.
     public CodeIntegrityMode CodeIntegrity { get; set; } = CodeIntegrityMode.Off;
+    // Opt-in verified insertion into an existing VS Code document, never a selected range.
+    public bool AllowExistingCodeRange { get; set; }
     public int StartCountdownSeconds { get; set; } = 3;
 
     // Human Typing Engine 2.0 — applies to Text mode; Code stays independent.

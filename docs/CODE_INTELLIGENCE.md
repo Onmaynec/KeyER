@@ -1,3 +1,5 @@
+> Историческое описание v0.3.0. Актуальная версия: [Code Intelligence 2.0](CODE_INTELLIGENCE_2.md).
+
 # Code Intelligence — KeyER v0.3.0
 
 ## Архитектура

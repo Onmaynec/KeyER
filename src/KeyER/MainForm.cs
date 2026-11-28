@@ -134,7 +134,7 @@ public sealed partial class MainForm : Form
         };
         var wordmark = Theme.Label("KeyER", 20F, true);
         wordmark.Left = 55; wordmark.Top = 1;
-        var version = Theme.Label("STUDIO  /  v1.3.0", 8F, true);
+        var version = Theme.Label("STUDIO  /  v1.4.0", 8F, true);
         version.Left = 57; version.Top = 35;
         version.ForeColor = Theme.Accent; version.Tag = "accent";
         var brandCaption = Theme.Label("ВАШЕ РАБОЧЕЕ ПРОСТРАНСТВО", 8F, true);
@@ -1488,6 +1488,11 @@ public sealed partial class MainForm : Form
             }
             if (mode == TypingMode.Code && profile.CodeIntegrity != CodeIntegrityMode.Off)
             {
+                if (expected.Length == 0 || expected.Length > 250000 || !UnicodeElements.IsWellFormed(expected))
+                {
+                    SetStatus("Для проверки IDE нужен корректный исходник до 250 000 символов.");
+                    return;
+                }
                 var process = Native.GetWindowProcessName(target) ?? "";
                 if (process.Equals("Code", StringComparison.OrdinalIgnoreCase) ||
                     process.StartsWith("Code - Insiders", StringComparison.OrdinalIgnoreCase))
@@ -1501,8 +1506,14 @@ public sealed partial class MainForm : Form
                     // The desktop chooses the ID before requesting preparation.
                     // A cancelled/late prepare can therefore always be released.
                     _vsCodeSessionId = lease.Id;
-                    var preflight = await _ideBridge.RequestAsync("prepare",
-                        new { sourceLength = expected.Length, sessionId = lease.Id, protocol = 2 }, token);
+                    var sourceHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                        System.Text.Encoding.UTF8.GetBytes(expected))).ToLowerInvariant();
+                    var preflight = await _ideBridge.RequestAsync("prepare", new
+                    {
+                        sourceLength = expected.Length, sourceHash, sessionId = lease.Id, protocol = 3,
+                        allowExisting = profile.AllowExistingCodeRange,
+                        allowRepair = profile.CodeIntegrity == CodeIntegrityMode.VerifyAndRepair
+                    }, token);
                     token.ThrowIfCancellationRequested();
                     if (!preflight.GetProperty("ok").GetBoolean())
                     {
@@ -1510,14 +1521,23 @@ public sealed partial class MainForm : Form
                         return;
                     }
                     if (preflight.GetProperty("sessionId").GetString() != lease.Id ||
-                        !preflight.TryGetProperty("protocol", out var protocol) || protocol.GetInt32() != 2)
+                        !preflight.TryGetProperty("protocol", out var protocol) || protocol.GetInt32() != 3)
                     {
                         // Release a legacy session as well, then require matching versions.
                         _vsCodeSessionId = preflight.GetProperty("sessionId").GetString();
-                        SetStatus("Обновите расширение KeyER IDE до версии 1.2.1.");
+                        SetStatus("Обновите расширение KeyER IDE до версии 1.4.0.");
                         return;
                     }
-                    SetStatus("VS Code: пустой редактор подтверждён.");
+                    if (preflight.GetProperty("existing").GetBoolean())
+                    {
+                        // Do not send navigation or deletion gestures into a populated
+                        // document; use the plan's direct insertion path instead.
+                        profile.EnableCorrections = false;
+                        profile.EnableReviews = false;
+                        profile.ClearAutoIndent = false;
+                        SetStatus("VS Code: диапазон вставки подтверждён. Навигационные правки отключены.");
+                    }
+                    else SetStatus("VS Code: пустой редактор подтверждён.");
                 }
                 else if (process.Equals("devenv", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1609,7 +1629,8 @@ public sealed partial class MainForm : Form
                 }
                 result = await _ideBridge.RequestAsync("complete",
                     new { sessionId, source = expected, strategy = "repair",
-                        expectedVersion = result.GetProperty("version").GetInt32() }, token, 12000);
+                        expectedVersion = result.GetProperty("version").GetInt32(),
+                        inspectionId = result.GetProperty("inspectionId").GetString() }, token, 12000);
                 token.ThrowIfCancellationRequested();
                 SetVerification(!result.GetProperty("ok").GetBoolean() ? VerificationState.Failed
                     : !result.GetProperty("matched").GetBoolean() ? VerificationState.Different
@@ -1626,7 +1647,7 @@ public sealed partial class MainForm : Form
                 var result = await VisualStudioDteSession.RunStaAsync(
                     () => visualStudio.Finish(expected, profile.CodeIntegrity, token, binding), token);
                 token.ThrowIfCancellationRequested();
-                SetVerification(result.matched ? (result.repaired ? VerificationState.Repaired : VerificationState.Matched) : VerificationState.Failed);
+                SetVerification(result.matched ? (result.repaired ? VerificationState.Repaired : VerificationState.Matched) : VerificationState.Different);
                 SetStatus(result.message);
             }
         }

@@ -75,6 +75,9 @@ internal static partial class Program
             await Check("Humanizer 4.0: 1024 exact and reproducible plan scenarios", HumanizerPlanScenarios);
             await Check("Humanizer 4.0: independent modules, uniform intervals and cancellation", HumanizerPlanModules);
             await Check("Humanizer 4.0: migration to schema 5", HumanizerPlanMigration);
+            await Check("Code 2.0: protected literal families, depth and token classification", CodeIntelligenceLiterals);
+            await Check("Code 2.0: 1200 lossless lexical fuzz scenarios and protected input", CodeIntelligenceFuzz);
+            await Check("IDE v3: range opt-in and isolated pipe", IdeRangeOptIn);
             Console.WriteLine($"PASS: {_passed} regression checks");
             return 0;
         }

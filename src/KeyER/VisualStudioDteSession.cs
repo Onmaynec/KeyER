@@ -148,23 +148,11 @@ internal sealed class VisualStudioDteSession
             if (mode != CodeIntegrityMode.VerifyAndRepair)
                 return (false, false, "Visual Studio: обнаружено расхождение, исходник не изменён.");
 
-            // Revalidate identity and content immediately before the opt-in edit.
-            var current = FindDocument();
-            if (current is null || !Native.MatchesTarget(target))
-                return (false, false, "Документ Visual Studio изменился. Исправление отменено.");
-            dynamic currentDoc = current;
-            dynamic currentText = currentDoc.Object("TextDocument");
-            if ((string)currentText.StartPoint.CreateEditPoint().GetText(currentText.EndPoint) != original)
-                return (false, false, "Содержимое Visual Studio изменилось. Исправление отменено.");
-            token.ThrowIfCancellationRequested();
-            if (!Native.MatchesTarget(target))
-                return (false, false, "Фокус Visual Studio изменился. Исправление отменено.");
-            currentText.StartPoint.CreateEditPoint().ReplaceText(currentText.EndPoint, expected, 0);
-            string after = currentText.StartPoint.CreateEditPoint().GetText(currentText.EndPoint);
-            token.ThrowIfCancellationRequested();
-            return Normalize(after) == expected
-                ? (true, true, "Visual Studio: расхождения исправлены через DTE.")
-                : (false, false, "Visual Studio не подтвердила точное совпадение после исправления.");
+            // DTE cannot make an edit conditional on a document version. Even
+            // rereading immediately before ReplaceText cannot close the COM race.
+            // Keep this adapter read-only rather than overwrite concurrent work.
+            return (false, false, "Visual Studio: код отличается. DTE поддерживает только сверку; исправьте вручную.");
+
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)

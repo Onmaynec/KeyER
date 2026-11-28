@@ -821,12 +821,32 @@ public sealed class SettingsForm : Form
         var integrityNote = Theme.Label(
             "Для VS Code нужно установить расширение KeyER. Для Visual Studio\n" +
             "используется экспериментальный адаптер DTE.\n" +
-            "Проверка доступна только в пустом документе. Исправление выполняется\n" +
-            "средствами IDE после физического набора и не сохраняет файл.", 8.3F);
+            "По умолчанию нужен пустой документ. VS Code может проверять диапазон.\n" +
+            "Исправление не сохраняет файл. Visual Studio DTE — только сверка.", 8.3F);
         integrityNote.ForeColor = Theme.Muted;
         integrityNote.Margin = new Padding(4, 10, 4, 12);
         table.Controls.Add(integrityNote, 0, integrityNoteRow);
         table.SetColumnSpan(integrityNote, 2);
+
+        var rangeCheck = new CheckBox
+        {
+            Text = "VS Code: разрешить проверку вставки в существующий документ",
+            Checked = p.AllowExistingCodeRange, AutoSize = true,
+            ForeColor = Theme.Foreground, BackColor = Theme.Surface,
+            Margin = new Padding(4, 8, 4, 6)
+        };
+        rangeCheck.CheckedChanged += (_, _) => p.AllowExistingCodeRange = rangeCheck.Checked;
+        var rangeRow = table.RowCount++;
+        table.Controls.Add(rangeCheck, 0, rangeRow);
+        table.SetColumnSpan(rangeCheck, 2);
+        var rangeNote = Theme.Label(
+            "Один курсор без выделения; исходный текст слева и справа защищён. " +
+            "Навигационные правки при наборе отключаются. При ручных правках или смене поля сверка может отмениться.", 8.3F);
+        rangeNote.MaximumSize = new Size(450, 0);
+        rangeNote.ForeColor = Theme.Muted;
+        var rangeNoteRow = table.RowCount++;
+        table.Controls.Add(rangeNote, 0, rangeNoteRow);
+        table.SetColumnSpan(rangeNote, 2);
 
         var editorName = Theme.Label("Профиль редактора для режима Code", 9.2F);
         editorName.Margin = new Padding(4, 12, 4, 10);
