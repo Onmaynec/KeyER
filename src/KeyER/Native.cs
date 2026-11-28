@@ -65,6 +65,36 @@ internal static class Native
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GuiThreadInfo
+    {
+        public uint Size, Flags;
+        public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public int Left, Top, Right, Bottom;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetGUIThreadInfo(uint threadId, ref GuiThreadInfo info);
+
+    internal readonly record struct TargetSnapshot(IntPtr Window, uint ProcessId, uint ThreadId, IntPtr Focus);
+
+    internal static TargetSnapshot? CaptureTarget(IntPtr window)
+    {
+        if (window == IntPtr.Zero || !IsWindow(window) ||
+            GetForegroundWindow() != window || IsOwnWindow(window)) return null;
+        var thread = GetWindowThreadProcessId(window, out var pid);
+        if (thread == 0 || pid == 0) return null;
+        var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf<GuiThreadInfo>() };
+        if (!GetGUIThreadInfo(thread, ref info) || (info.Flags & 0x1Eu) != 0 || info.Focus == IntPtr.Zero ||
+            !IsWindow(info.Focus) || info.Active != window ||
+            GetWindowProcessId(info.Focus) != pid || GetForegroundWindow() != window) return null;
+        return new TargetSnapshot(window, pid, thread, info.Focus);
+    }
+
+    internal static bool MatchesTarget(TargetSnapshot expected) =>
+        CaptureTarget(expected.Window) is { } current && current == expected;
+
     public static string? GetWindowProcessName(IntPtr hWnd)
     {
         if (hWnd == IntPtr.Zero) return null;
@@ -127,6 +157,19 @@ internal static class Native
     public static void TypeUnicode(char codeUnit) => Send(
         MakeKey(0, codeUnit, KEYEVENTF_UNICODE),
         MakeKey(0, codeUnit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+
+    // Submit the entire grapheme in a single SendInput batch; no deliberate
+    // delay, pause or correction can split a surrogate/combining/ZWJ sequence.
+    public static void TypeUnicodeElement(string element)
+    {
+        var inputs = new INPUT[element.Length * 2];
+        for (var i = 0; i < element.Length; i++)
+        {
+            inputs[i * 2] = MakeKey(0, element[i], KEYEVENTF_UNICODE);
+            inputs[i * 2 + 1] = MakeKey(0, element[i], KEYEVENTF_UNICODE | KEYEVENTF_KEYUP);
+        }
+        Send(inputs);
+    }
 
     public static void PressKey(Keys key)
     {

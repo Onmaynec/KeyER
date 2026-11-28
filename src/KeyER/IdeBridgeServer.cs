@@ -10,7 +10,7 @@ namespace KeyER;
 /// </summary>
 internal sealed class IdeBridgeServer : IDisposable
 {
-    internal const string PipeName = "KeyER.IdeBridge.v1";
+    internal const string PipeName = "KeyER.IdeBridge.v2";
     private const int MaxMessageChars = 2_000_000;
     private readonly CancellationTokenSource _shutdown = new();
     private readonly SemaphoreSlim _sendGate = new(1, 1);
@@ -36,6 +36,7 @@ internal sealed class IdeBridgeServer : IDisposable
     public async Task<JsonElement> RequestAsync(string type, object? payload,
         CancellationToken cancellationToken = default, int timeoutMilliseconds = 3500)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!IsConnected) throw new InvalidOperationException("Расширение VS Code не подключено.");
 
         var id = Interlocked.Increment(ref _nextId);
@@ -54,13 +55,16 @@ internal sealed class IdeBridgeServer : IDisposable
                 StreamWriter? writer;
                 lock (_gate) writer = _writer;
                 if (writer is null) throw new IOException("Соединение с VS Code потеряно.");
+                cancellationToken.ThrowIfCancellationRequested();
                 await writer.WriteLineAsync(line.AsMemory(), cancellationToken);
                 await writer.FlushAsync(cancellationToken);
             }
             finally { _sendGate.Release(); }
 
-            return await completion.Task.WaitAsync(TimeSpan.FromMilliseconds(timeoutMilliseconds),
+            var response = await completion.Task.WaitAsync(TimeSpan.FromMilliseconds(timeoutMilliseconds),
                 cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            return response;
         }
         finally { lock (_gate) _pending.Remove(id); }
     }

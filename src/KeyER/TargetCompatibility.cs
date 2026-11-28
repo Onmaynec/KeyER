@@ -10,7 +10,7 @@ namespace KeyER;
 internal enum TargetHealthCode
 {
     Ready, NoWindow, OwnWindow, WindowUnavailable, NotForeground,
-    Minimized, NotResponding, ElevatedTarget, ProcessUnavailable
+    Minimized, NotResponding, ElevatedTarget, ProcessUnavailable, FocusUnavailable
 }
 
 internal sealed record TargetHealthReport(
@@ -48,7 +48,7 @@ internal static class TargetCompatibility
     public static TargetHealthReport Evaluate(bool hasWindow, bool ownWindow,
         bool available, bool foreground, bool minimized, bool hung,
         bool? targetElevated, bool? currentElevated, string? processLabel,
-        bool processAvailable = true)
+        bool processAvailable = true, bool focusAvailable = true)
     {
         var safeName = SafeProcessName(processLabel);
         TargetHealthReport Result(TargetHealthCode code, string summary, string guidance) =>
@@ -81,6 +81,9 @@ internal static class TargetCompatibility
                 "Целевое приложение запущено с повышенными правами.",
                 "Windows может блокировать SendInput из обычного процесса (UIPI). " +
                 "Откройте редактор без повышения прав. Не отключайте защиту Windows.");
+        if (!focusAvailable)
+            return Result(TargetHealthCode.FocusUnavailable, "Фокусный контрол не подтверждён.",
+                "Выберите разрешённое текстовое поле в целевом приложении и повторите проверку.");
         return Result(TargetHealthCode.Ready, "Окно готово к проверяемому старту.",
             "Курсор должен стоять в текстовом поле. Это предварительная проверка окна, " +
             "а не подтверждение, что редактор примет каждую клавишу.");
@@ -107,7 +110,7 @@ internal static class TargetCompatibility
         var elevatedTarget = targetId == 0 ? null : ReadElevation(targetId);
         var elevatedCurrent = ReadElevation((uint)Environment.ProcessId);
         return Evaluate(true, own, available, foreground, minimized, hung,
-            elevatedTarget, elevatedCurrent, process, targetId != 0);
+            elevatedTarget, elevatedCurrent, process, targetId != 0, Native.CaptureTarget(target) is not null);
     }
 
     private static bool? ReadElevation(uint processId)

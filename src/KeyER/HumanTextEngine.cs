@@ -60,6 +60,7 @@ public sealed partial class TypingEngine
         var behavior = new HumanBehaviorModel(p, rng);
         var rhythm = new HumanCadence(p, rng, behavior);
         var wordLengths = GetWordLengths(source);
+        var elementLengths = UnicodeElements.CompoundLengths(source);
         DeferredError? pending = null;
         var index = 0;
 
@@ -69,20 +70,27 @@ public sealed partial class TypingEngine
         {
             await EnsureActiveAsync(target, token);
             var c = source[index];
+            var elementLength = UnicodeElements.LengthAt(elementLengths, index);
             var previousSource = index > 0 ? source[index - 1] : '\0';
             var hesitation = rhythm.Hesitate(c, previousSource);
             if (hesitation > 0) await PauseAsync(hesitation, token);
 
             // Delayed edits cannot cross newlines, tabs, emoji or punctuation:
             // navigation by arrow counts is only reliable in plain text/spaces.
-            if (pending is not null && (!IsSafeToNavigate(c) ||
+            if (pending is not null && (elementLength != 1 || !IsSafeToNavigate(c) ||
                 pending.Trailing >= p.LateCorrectionMaxDistance))
             {
                 await FixAsync(pending, p, target, rng, token);
                 pending = null;
             }
 
-            if (c == '\n')
+            if (elementLength > 1)
+            {
+                await ElementAsync(source.Substring(index, elementLength), target, token);
+                await PauseAsync(rhythm.Next(c, previousSource, index, wordLengths[index]), token);
+                index += elementLength;
+            }
+            else if (c == '\n')
             {
                 if (p.TextEnter == TextEnterMode.ShiftEnter)
                     await ChordAsync(Keys.ShiftKey, Keys.Enter, target, token);
@@ -105,7 +113,7 @@ public sealed partial class TypingEngine
             {
                 var kind = rhythm.NextErrorKind();
                 if (kind == TextError.Transpose && (index + 1 >= source.Length ||
-                    !CanTextMistype(source[index + 1])))
+                    !CanTextMistype(source[index + 1]) || UnicodeElements.LengthAt(elementLengths, index + 1) != 1))
                     kind = TextError.Substitute;
 
                 var consumed = kind == TextError.Transpose ? 2 : 1;
@@ -173,10 +181,12 @@ public sealed partial class TypingEngine
             // never navigate across line breaks, emoji, tabs or pending corrections.
             if (pending is null && index > 0 &&
                 (index == source.Length || !IsSafeToNavigate(source[index])) &&
+                UnicodeElements.LengthAt(elementLengths, index - 1) == 1 &&
                 IsReviewableCodeUnit(source[index - 1]) && behavior.ShouldReview())
             {
                 var start = index - 1;
-                while (start >= 0 && IsReviewableCodeUnit(source[start])) start--;
+                while (start >= 0 && UnicodeElements.LengthAt(elementLengths, start) == 1 &&
+                    IsReviewableCodeUnit(source[start])) start--;
                 await ReviewPreviousAsync(index - start - 1, behavior, target, rng, token);
             }
 

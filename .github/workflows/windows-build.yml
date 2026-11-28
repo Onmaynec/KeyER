@@ -59,7 +59,8 @@ jobs:
         shell: pwsh
         run: |
           dotnet publish src/KeyER/KeyER.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o artifacts/portable
-          Compress-Archive -Path artifacts/portable/* -DestinationPath artifacts/KeyER-v1.2.0-portable-win-x64.zip -Force
+          Copy-Item LICENSE artifacts/portable/LICENSE.txt
+          Compress-Archive -Path artifacts/portable/* -DestinationPath artifacts/KeyER-v1.2.1-portable-win-x64.zip -Force
 
       - name: Install Inno Setup if needed
         shell: pwsh
@@ -81,16 +82,16 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force ../../artifacts | Out-Null
-          npx --yes @vscode/vsce@3.6.0 package --no-dependencies --out ../../artifacts/KeyER-VSCode-1.2.0.vsix
+          npx --yes @vscode/vsce@3.6.0 package --no-dependencies --out ../../artifacts/KeyER-VSCode-1.2.1.vsix
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Create release SHA256 manifest
         shell: pwsh
         run: |
           $files = @(
-            'artifacts/KeyER-v1.2.0-portable-win-x64.zip',
-            'artifacts/installer/KeyER-v1.2.0-Setup.exe',
-            'artifacts/KeyER-VSCode-1.2.0.vsix'
+            'artifacts/KeyER-v1.2.1-portable-win-x64.zip',
+            'artifacts/installer/KeyER-v1.2.1-Setup.exe',
+            'artifacts/KeyER-VSCode-1.2.1.vsix'
           )
           $lines = foreach ($path in $files) {
             if (-not (Test-Path $path -PathType Leaf)) {
@@ -99,29 +100,82 @@ jobs:
             $hash = (Get-FileHash -Path $path -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $(Split-Path $path -Leaf)"
           }
-          $lines | Set-Content -Path 'artifacts/KeyER-v1.2.0-SHA256SUMS.txt' -Encoding utf8
-          Get-Content 'artifacts/KeyER-v1.2.0-SHA256SUMS.txt'
+          $lines | Set-Content -Path 'artifacts/KeyER-v1.2.1-SHA256SUMS.txt' -Encoding utf8
+          Get-Content 'artifacts/KeyER-v1.2.1-SHA256SUMS.txt'
 
       - name: Upload checksum manifest
         uses: actions/upload-artifact@v4
         with:
-          name: KeyER-v1.2.0-SHA256SUMS
-          path: artifacts/KeyER-v1.2.0-SHA256SUMS.txt
+          name: KeyER-v1.2.1-SHA256SUMS
+          path: artifacts/KeyER-v1.2.1-SHA256SUMS.txt
 
       - name: Upload VS Code extension
         uses: actions/upload-artifact@v4
         with:
           name: KeyER-VSCode-extension
-          path: artifacts/KeyER-VSCode-1.2.0.vsix
+          path: artifacts/KeyER-VSCode-1.2.1.vsix
 
       - name: Upload portable ZIP
         uses: actions/upload-artifact@v4
         with:
           name: KeyER-portable-win-x64
-          path: artifacts/KeyER-v1.2.0-portable-win-x64.zip
+          path: artifacts/KeyER-v1.2.1-portable-win-x64.zip
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
           name: KeyER-installer-win-x64
-          path: artifacts/installer/KeyER-v1.2.0-Setup.exe
+          path: artifacts/installer/KeyER-v1.2.1-Setup.exe
+
+  release-draft:
+    name: Prepare v1.2.1 release draft
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: KeyER-installer-win-x64
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: KeyER-portable-win-x64
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: KeyER-VSCode-extension
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: KeyER-v1.2.1-SHA256SUMS
+          path: release
+      - name: Validate and prepare draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = 'v1.2.1'
+          $manifest = Join-Path 'release' 'KeyER-v1.2.1-SHA256SUMS.txt'
+          foreach ($line in Get-Content $manifest) {
+            $expected, $name = $line -split '\s+', 2
+            if ($name -notmatch '^KeyER-[a-zA-Z0-9.\-]+$') {
+              throw "Invalid manifest entry"
+            }
+            $path = Join-Path 'release' $name
+            if ((Get-FileHash $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
+              throw "Checksum mismatch: $name"
+            }
+          }
+          $assets = @(Get-ChildItem release -File | ForEach-Object FullName)
+          if ($assets.Count -ne 4) { throw "Expected four release assets" }
+          $existing = gh release list --limit 100 --json tagName --repo "$env:GITHUB_REPOSITORY"
+          if ($LASTEXITCODE -ne 0) { throw "Unable to check existing releases" }
+          if (@($existing | ConvertFrom-Json | Where-Object tagName -eq $tag).Count -gt 0) {
+            Write-Host "Release exists; leaving it unchanged."
+            exit 0
+          }
+          gh release create $tag @assets --draft --target "$env:GITHUB_SHA" --title 'KeyER v1.2.1 — Stability Update' --notes-file docs/RELEASE_1.2.1.md --repo "$env:GITHUB_REPOSITORY"
+          if ($LASTEXITCODE -ne 0) { throw "Release draft creation failed" }

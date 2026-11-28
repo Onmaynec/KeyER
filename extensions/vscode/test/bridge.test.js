@@ -114,10 +114,15 @@ test('VS Code extension: blank preflight, verification, opt-in repair, focus inv
 
         // Editor receives synthetic keyboard input and an unexpected extra brace.
         editorText = 'Hello, мир! }\n';
+        const inspected = await request(20, 'inspect', {
+            sessionId: p1.sessionId, source: 'Hello, мир!\n'
+        });
+        assert.equal(inspected.matched, false);
+        assert.equal(editorText, 'Hello, мир! }\n');
         const c1 = await request(2, 'complete', {
             sessionId: p1.sessionId,
             source: 'Hello, мир!\n',
-            strategy: 'repair'
+            strategy: 'repair', expectedVersion: inspected.version
         });
         assert.equal(c1.ok, true);
         assert.equal(c1.matched, true);
@@ -165,6 +170,42 @@ test('VS Code extension: blank preflight, verification, opt-in repair, focus inv
         closed(document);
         assert.ok(socket.messages.some(x => x.type === 'invalidated' &&
             x.sessionId === p5.sessionId));
+
+        // Cancel a preflight by the client-assigned ID, even before the desktop
+        // consumes its reply. Late repair/cancel messages cannot affect a new session.
+        editorText = '';
+        const clientId = '13412312-1234-1234-1234-123456789012';
+        const p6 = await request(30, 'prepare', { sourceLength: 4, sessionId: clientId, protocol: 2 });
+        assert.equal(p6.sessionId, clientId);
+        assert.equal(p6.protocol, 2);
+        await request(31, 'cancel', { sessionId: clientId });
+        const p7 = await request(32, 'prepare', { sourceLength: 4 });
+        assert.equal(p7.ok, true);
+        editorText = 'wrong';
+        const stale = await request(33, 'complete', {
+            sessionId: clientId, source: 'abcd', strategy: 'repair', expectedVersion: document.version
+        });
+        assert.equal(stale.ok, false);
+        await request(34, 'cancel', { sessionId: clientId });
+        const i7 = await request(35, 'inspect', { sessionId: p7.sessionId, source: 'abcd' });
+        assert.equal(i7.ok, true);
+        assert.equal(i7.matched, false);
+        document.version++;
+        editorText = 'new user content';
+        const rejectedRepair = await request(36, 'complete', {
+            sessionId: p7.sessionId, source: 'abcd', strategy: 'repair', expectedVersion: i7.version
+        });
+        assert.equal(rejectedRepair.ok, false);
+        assert.equal(editorText, 'new user content');
+
+        editorText = '';
+        const p8 = await request(37, 'prepare', { sourceLength: 4 });
+        editorText = 'abcd';
+        assert.equal((await request(38, 'inspect', { sessionId: p8.sessionId, source: 'abcd' })).matched, true);
+        await request(39, 'cancel', { sessionId: p8.sessionId });
+        const rejectedLateInspect = await request(40, 'inspect', { sessionId: p8.sessionId, source: 'abcd' });
+        assert.equal(rejectedLateInspect.ok, false);
+
     } finally {
         extension.deactivate();
     }

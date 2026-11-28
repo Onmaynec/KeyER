@@ -52,6 +52,28 @@ public sealed partial class TypingEngine
                 }
             }
 
+            // Lexical tokens may cut through a Unicode grapheme. Preserve
+            // the whole line and avoid caret-based edits in that case.
+            var compound = UnicodeElements.CompoundLengths(line.Text);
+            if (compound is not null)
+            {
+                for (var i = 0; i < line.Text.Length;)
+                {
+                    var length = compound[i];
+                    var c = line.Text[i];
+                    if (length > 1)
+                        await ElementAsync(line.Text.Substring(i, length), target, token);
+                    else await CharacterAsync(c, target, token);
+                    i += length;
+                    done += length;
+                    ReportProgress(done, source.Length);
+                    await PauseAsync(motor.NextDelay(c, previousSource, 0,
+                        focusFactor: behavior.NextSpeedFactor()), token);
+                    previousSource = c;
+                }
+                continue;
+            }
+
             foreach (var part in line.Tokens)
             {
                 var index = 0;

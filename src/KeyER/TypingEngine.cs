@@ -5,7 +5,7 @@ public enum TypingOutcome { Idle, Running, Completed, Cancelled, FocusLost, Fail
 public sealed class TargetWindowChangedException : Exception
 {
     public TargetWindowChangedException()
-        : base("Активное окно изменилось. Набор остановлен, чтобы не вводить текст не туда.") { }
+        : base("Активное окно или поле ввода изменилось. Набор остановлен, чтобы не вводить текст не туда.") { }
 }
 
 public sealed class UnexpectedModifierException : Exception
@@ -19,32 +19,28 @@ internal interface ITypingDevice
     bool IsTargetActive(IntPtr target);
     bool AreModifiersHeld { get; }
     void TypeUnicode(char character);
+    void TypeUnicodeElement(string element);
     void PressKey(Keys key);
     void PressChord(Keys modifier, Keys key);
 }
 
 internal sealed class WindowsTypingDevice : ITypingDevice
 {
-    private int _boundProcessId;
+    private Native.TargetSnapshot? _boundTarget;
 
-    internal bool BindTarget(IntPtr target)
+    internal bool BindTarget(IntPtr target, Native.TargetSnapshot? expected)
     {
-        var id = Native.GetWindowProcessId(target);
-        if (id == 0) return false;
-        Volatile.Write(ref _boundProcessId, checked((int)id));
+        var snapshot = Native.CaptureTarget(target);
+        if (snapshot is null || (expected is not null && snapshot != expected)) return false;
+        _boundTarget = snapshot;
         return true;
     }
 
-    internal void UnbindTarget() => Volatile.Write(ref _boundProcessId, 0);
+    internal void UnbindTarget() => _boundTarget = null;
 
-    public bool IsTargetActive(IntPtr target)
-    {
-        if (target == IntPtr.Zero || !Native.IsWindow(target) ||
-            Native.IsOwnWindow(target) || Native.GetForegroundWindow() != target)
-            return false;
-        var bound = Volatile.Read(ref _boundProcessId);
-        return bound == 0 || Native.GetWindowProcessId(target) == (uint)bound;
-    }
+    public bool IsTargetActive(IntPtr target) =>
+        _boundTarget is { } bound ? bound.Window == target && Native.MatchesTarget(bound)
+                                  : Native.CaptureTarget(target) is not null;
 
     public bool AreModifiersHeld =>
         Native.IsPressed(Keys.ControlKey) || Native.IsPressed(Keys.Menu) ||
@@ -52,6 +48,7 @@ internal sealed class WindowsTypingDevice : ITypingDevice
         Native.IsPressed(Keys.RWin);
 
     public void TypeUnicode(char character) => Native.TypeUnicode(character);
+    public void TypeUnicodeElement(string element) => Native.TypeUnicodeElement(element);
     public void PressKey(Keys key) => Native.PressKey(key);
     public void PressChord(Keys modifier, Keys key) => Native.PressChord(modifier, key);
 }
@@ -72,6 +69,7 @@ public sealed partial class TypingEngine
     private volatile TypingOutcome _outcome = TypingOutcome.Idle;
     private int _processedCharacters;
     private int _totalCharacters;
+    public string LastStatus { get; private set; } = "";
 
     public event Action<int, int>? ProgressChanged;
     public event Action<string>? StatusChanged;
@@ -100,12 +98,31 @@ public sealed partial class TypingEngine
         ProgressChanged?.Invoke(completed, total);
     }
 
-    public async Task StartAsync(string content, TypingMode mode, TypingProfile sourceProfile,
-        IntPtr target, string? sourceFileName = null, string? selectedLanguage = null)
+    public Task StartAsync(string content, TypingMode mode, TypingProfile sourceProfile,
+        IntPtr target, string? sourceFileName = null, string? selectedLanguage = null,
+        CancellationToken cancellationToken = default) =>
+        StartCoreAsync(content, mode, sourceProfile, target, sourceFileName, selectedLanguage, cancellationToken, null);
+
+    internal Task StartBoundAsync(string content, TypingMode mode, TypingProfile sourceProfile,
+        Native.TargetSnapshot target, string? sourceFileName, string? selectedLanguage,
+        CancellationToken cancellationToken) =>
+        StartCoreAsync(content, mode, sourceProfile, target.Window, sourceFileName, selectedLanguage,
+            cancellationToken, target);
+
+    private void PublishStatus(string message)
     {
+        LastStatus = message;
+        StatusChanged?.Invoke(message);
+    }
+
+    private async Task StartCoreAsync(string content, TypingMode mode, TypingProfile sourceProfile,
+        IntPtr target, string? sourceFileName, string? selectedLanguage,
+        CancellationToken cancellationToken, Native.TargetSnapshot? expectedTarget)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!UnicodeElements.IsWellFormed(content))
+            throw new ArgumentException("Исходник содержит неполную последовательность UTF-16.");
         if (string.IsNullOrEmpty(content)) throw new ArgumentException("Нет текста для ввода.");
-        if (!_device.IsTargetActive(target))
-            throw new InvalidOperationException("Выберите активное окно другого приложения и установите курсор.");
 
         var profile = sourceProfile.Clone();
         profile.Validate();
@@ -114,7 +131,10 @@ public sealed partial class TypingEngine
         lock (_gate)
         {
             if (_cts is not null) throw new InvalidOperationException("Набор уже запущен.");
-            local = new CancellationTokenSource();
+            if (!_device.IsTargetActive(target))
+                throw new InvalidOperationException("Выберите активное окно другого приложения и установите курсор.");
+            cancellationToken.ThrowIfCancellationRequested();
+            local = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _cts = local;
             _paused = false;
             _modifiersReleased = false;
@@ -126,34 +146,35 @@ public sealed partial class TypingEngine
         try
         {
             if (_device is WindowsTypingDevice windowsDevice &&
-                !windowsDevice.BindTarget(target))
+                !windowsDevice.BindTarget(target, expectedTarget))
                 throw new TargetWindowChangedException();
-            StatusChanged?.Invoke("Набор текста...");
+            PublishStatus("Набор текста...");
             await Task.Run(() => RunAsync(content, mode, profile, target, sourceFileName,
                 selectedLanguage, local.Token));
+            local.Token.ThrowIfCancellationRequested();
             _outcome = TypingOutcome.Completed;
-            StatusChanged?.Invoke("Готово. Ввод завершён.");
+            PublishStatus("Готово. Ввод завершён.");
         }
         catch (OperationCanceledException)
         {
             _outcome = TypingOutcome.Cancelled;
-            StatusChanged?.Invoke("Остановлено пользователем.");
+            PublishStatus("Остановлено пользователем.");
         }
         catch (TargetWindowChangedException ex)
         {
             _outcome = TypingOutcome.FocusLost;
-            StatusChanged?.Invoke(ex.Message);
+            PublishStatus(ex.Message);
         }
         catch (UnexpectedModifierException ex)
         {
             _outcome = TypingOutcome.Interrupted;
-            StatusChanged?.Invoke(ex.Message);
+            PublishStatus(ex.Message);
         }
         catch (Exception ex)
         {
             _outcome = TypingOutcome.Failed;
             DiagnosticLog.Error("typing", ex);
-            StatusChanged?.Invoke("Ошибка ввода: " + ex.Message);
+            PublishStatus("Ошибка ввода: " + ex.Message);
         }
         finally
         {
@@ -180,7 +201,7 @@ public sealed partial class TypingEngine
             _paused = !_paused;
             status = _paused ? "Пауза. Для продолжения вернитесь в целевое окно." : "Продолжение...";
         }
-        StatusChanged?.Invoke(status);
+        PublishStatus(status);
     }
 
     public void Stop()
@@ -292,23 +313,37 @@ public sealed partial class TypingEngine
     private static char WrongLetter(char source, Random random) =>
         HumanMotorModel.NearbyLetter(source, random);
 
-    private async Task CharacterAsync(char character, IntPtr target, CancellationToken token)
-    {
-        await EnsureActiveAsync(target, token);
-        if (character == '\t') _device.PressKey(Keys.Tab);
-        else _device.TypeUnicode(character);
-    }
+    private Task CharacterAsync(char character, IntPtr target, CancellationToken token) =>
+        SendCheckedAsync(target, token, () =>
+        {
+            if (character == '\t') _device.PressKey(Keys.Tab);
+            else _device.TypeUnicode(character);
+        });
 
-    private async Task KeyAsync(Keys key, IntPtr target, CancellationToken token)
-    {
-        await EnsureActiveAsync(target, token);
-        _device.PressKey(key);
-    }
+    private Task ElementAsync(string element, IntPtr target, CancellationToken token) =>
+        SendCheckedAsync(target, token, () => _device.TypeUnicodeElement(element));
 
-    private async Task ChordAsync(Keys modifier, Keys key, IntPtr target, CancellationToken token)
+    private Task KeyAsync(Keys key, IntPtr target, CancellationToken token) =>
+        SendCheckedAsync(target, token, () => _device.PressKey(key));
+
+    private Task ChordAsync(Keys modifier, Keys key, IntPtr target, CancellationToken token) =>
+        SendCheckedAsync(target, token, () => _device.PressChord(modifier, key));
+
+    private async Task SendCheckedAsync(IntPtr target, CancellationToken token, Action send)
     {
-        await EnsureActiveAsync(target, token);
-        _device.PressChord(modifier, key);
+        while (true)
+        {
+            await EnsureActiveAsync(target, token);
+            lock (_gate)
+            {
+                token.ThrowIfCancellationRequested();
+                if (_paused) continue;
+                if (!_device.IsTargetActive(target)) throw new TargetWindowChangedException();
+                if (_modifiersReleased && _device.AreModifiersHeld) throw new UnexpectedModifierException();
+                send();
+                return;
+            }
+        }
     }
 
     private async Task EnsureActiveAsync(IntPtr target, CancellationToken token)

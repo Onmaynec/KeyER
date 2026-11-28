@@ -4,6 +4,8 @@ namespace KeyER;
 /// Ephemeral summary of the last attempt. Never stores typed content,
 /// document names, window titles, or file paths.
 /// </summary>
+internal enum VerificationState { NotRequested, Pending, Matched, Different, Repaired, Cancelled, Failed }
+
 internal sealed record TypingSessionReport(
     TypingOutcome Outcome, int Processed, int Total, TimeSpan Duration, string Application)
 {
@@ -20,6 +22,19 @@ internal sealed record TypingSessionReport(
         return new TypingSessionReport(outcome, safeProcessed, safeTotal,
             safeDuration, safeApplication);
     }
+
+    public VerificationState Verification { get; init; }
+
+    public string VerificationText => Verification switch
+    {
+        VerificationState.Pending => "Сверка выполняется",
+        VerificationState.Matched => "Результат совпадает",
+        VerificationState.Different => "Обнаружено расхождение",
+        VerificationState.Repaired => "Исправлен и подтверждён",
+        VerificationState.Cancelled => "Сверка отменена",
+        VerificationState.Failed => "Сверка не подтверждена",
+        _ => "Не запрошена"
+    };
 
     public string Title => Outcome switch
     {
@@ -60,7 +75,7 @@ internal sealed record TypingSessionReport(
     public string ClipboardText =>
         $"KeyER — отчёт последнего запуска\n" +
         $"Итог: {Title}\nПриложение: {Application}\n" +
-        $"Обработано: {Processed} из {Total}\nДлительность: {ElapsedText}\n" +
+        $"Обработано: {Processed} из {Total}\nДлительность: {ElapsedText}\nСверка IDE: {VerificationText}\n" +
         $"Рекомендация: {Guidance}";
 }
 
@@ -90,8 +105,8 @@ internal sealed class SessionReportForm : Form
         var meta = Theme.Label(
             $"Приложение: {report.Application}\n" +
             $"Обработано: {report.Processed:N0} из {report.Total:N0} символов\n" +
-            $"Длительность: {report.ElapsedText}", 9.8F);
-        meta.Dock = DockStyle.Top; meta.AutoSize = false; meta.Height = 99;
+            $"Длительность: {report.ElapsedText}\nСверка IDE: {report.VerificationText}", 9.8F);
+        meta.Dock = DockStyle.Top; meta.AutoSize = false; meta.Height = 120;
         meta.Padding = new Padding(4, 10, 0, 4);
 
         var description = Theme.Label(report.Guidance, 9.5F);

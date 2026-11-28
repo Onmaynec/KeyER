@@ -13,7 +13,7 @@ public sealed partial class MainForm
 
     private void ClearSource()
     {
-        if (_editor.ReadOnly || _engine.IsRunning || _countingDown || _ideBusy) return;
+        if (_editor.ReadOnly || _sessions.IsBusy) return;
         if (_editor.TextLength == 0) return;
         if (!StudioDialog.Confirm(this, "Очистить редактор?",
             "Будет удалён весь текущий текст из редактора.\n\n" +
@@ -43,7 +43,7 @@ public sealed partial class MainForm
     private void SaveCurrentSource()
     {
         if (_editor.ReadOnly || _editor.TextLength == 0 ||
-            _engine.IsRunning || _countingDown || _ideBusy) return;
+            _sessions.IsBusy) return;
         if (string.IsNullOrWhiteSpace(_openedFilePath))
         {
             SaveSourceAs();
@@ -67,7 +67,7 @@ public sealed partial class MainForm
 
     private void SaveSourceAs()
     {
-        if (_editor.TextLength == 0 || _engine.IsRunning || _countingDown || _ideBusy) return;
+        if (_editor.TextLength == 0 || _sessions.IsBusy) return;
         using var dialog = new SaveFileDialog
         {
             Title = "Сохранить исходник как...",
@@ -103,7 +103,7 @@ public sealed partial class MainForm
 
     private void OpenDocument(string path)
     {
-        if (_engine.IsRunning || _countingDown || _ideBusy) return;
+        if (_sessions.IsBusy) return;
         if (!File.Exists(path)) { SetStatus("Указанный файл не найден."); return; }
 
         try
@@ -153,7 +153,7 @@ public sealed partial class MainForm
     private void FileDragEnter(object? sender, DragEventArgs e)
     {
         if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true &&
-            !_engine.IsRunning && !_ideBusy && !_countingDown &&
+            !_sessions.IsBusy &&
             e.Data.GetData(DataFormats.FileDrop) is string[] { Length: 1 } paths &&
             File.Exists(paths[0]))
         {

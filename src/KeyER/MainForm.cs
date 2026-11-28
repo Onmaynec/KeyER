@@ -12,9 +12,11 @@ public sealed partial class MainForm : Form
     private readonly IdeBridgeServer _ideBridge = new();
     private readonly System.Windows.Forms.Timer _visualStudioMonitor = new() { Interval = 300 };
     private VisualStudioDteSession? _visualStudioSession;
+    private bool _monitorPending;
     private string? _vsCodeSessionId;
-    private bool _ideBusy;
-    private CancellationTokenSource? _idePreflight;
+    private readonly SessionLifecycle _sessions = new();
+    private bool _closing;
+    private bool _closeRequested;
 
     private readonly RichTextBox _editor;
     private readonly SyntaxPainter _syntaxPainter;
@@ -40,7 +42,6 @@ public sealed partial class MainForm : Form
     private readonly StudioButton _diagnostics;
     private readonly StudioButton _sessionReportButton;
     private TypingSessionReport? _lastSessionReport;
-    private bool _checkingTarget;
     private readonly StudioButton _textModeButton;
     private readonly StudioButton _codeModeButton;
     private readonly StudioButton _themeToggle;
@@ -65,6 +66,8 @@ public sealed partial class MainForm : Form
     private readonly TableLayoutPanel _mainLayout;
     private readonly System.Windows.Forms.Timer _statsTimer = new() { Interval = 250 };
     private readonly SnippetSearch _search = new();
+    private readonly EditorStatistics _editorStatistics = new();
+    private long _documentRevision;
     private readonly ToolTip _tips = new() { AutomaticDelay = 350, AutoPopDelay = 9000 };
     private StudioButton _searchPrevious = null!;
     private StudioButton _searchNext = null!;
@@ -83,10 +86,8 @@ public sealed partial class MainForm : Form
     private HotkeyRegistrationCoordinator? _hotkeyCoordinator;
 
     private bool _registering;
-    private bool _countingDown;
     private bool _importing;
     private bool _editingBlank;
-    private CancellationTokenSource? _countdownCts;
 
     public MainForm()
     {
@@ -95,6 +96,8 @@ public sealed partial class MainForm : Form
         _brandIcon = BrandIcon.Create();
         Icon = _brandIcon;
 
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
         Text = "KeyER Studio — Text & Code";
         MinimumSize = new Size(785, 560);
         Size = new Size(_settings.WindowWidth, _settings.WindowHeight);
@@ -131,7 +134,7 @@ public sealed partial class MainForm : Form
         };
         var wordmark = Theme.Label("KeyER", 20F, true);
         wordmark.Left = 55; wordmark.Top = 1;
-        var version = Theme.Label("STUDIO  /  v1.2", 8F, true);
+        var version = Theme.Label("STUDIO  /  v1.2.1", 8F, true);
         version.Left = 57; version.Top = 35;
         version.ForeColor = Theme.Accent; version.Tag = "accent";
         var brandCaption = Theme.Label("ВАШЕ РАБОЧЕЕ ПРОСТРАНСТВО", 8F, true);
@@ -301,14 +304,14 @@ public sealed partial class MainForm : Form
         headerActions.Controls.AddRange([_searchToggle, _focusToggle, helpButton, settingsButton]);
         pageHeader.Resize += (_, _) =>
         {
-            var small = pageHeader.ClientSize.Width < 885;
+            var small = pageHeader.ClientSize.Width < ScaleUi(885);
             helpButton.Visible = !small;
-            headerActions.Width = small ? 336 : 485;
-            _searchToggle.Width = small ? 70 : 102;
+            headerActions.Width = ScaleUi(small ? 336 : 485);
+            _searchToggle.Width = ScaleUi(small ? 70 : 102);
             _searchToggle.Text = small ? "⌕" : "⌕   Поиск";
-            _focusToggle.Width = small ? 112 : 117;
-            settingsButton.Width = small ? 114 : 126;
-            _pageTitle.Width = Math.Max(135, pageHeader.ClientSize.Width - headerActions.Width - 30);
+            _focusToggle.Width = ScaleUi(small ? 112 : 117);
+            settingsButton.Width = ScaleUi(small ? 114 : 126);
+            _pageTitle.Width = Math.Max(ScaleUi(135), pageHeader.ClientSize.Width - headerActions.Width - ScaleUi(30));
             _pageSubtitle.Width = _pageTitle.Width;
             _pageSubtitle.Visible = !small && !_settings.CompactMode;
             _pageTitle.Font = Theme.UiFont(small || _settings.CompactMode ? 16F : 19F,
@@ -406,19 +409,19 @@ public sealed partial class MainForm : Form
         editorToolbar.Controls.Add(commandRow);
         editorToolbar.Resize += (_, _) =>
         {
-            var wide = editorToolbar.ClientSize.Width >= 1060;
-            var tight = editorToolbar.ClientSize.Width < 850;
-            var narrow = editorToolbar.ClientSize.Width < 610;
+            var wide = editorToolbar.ClientSize.Width >= ScaleUi(1060);
+            var tight = editorToolbar.ClientSize.Width < ScaleUi(850);
+            var narrow = editorToolbar.ClientSize.Width < ScaleUi(610);
             copyButton.Visible = !tight;
             clearButton.Visible = !tight;
-            commandRow.Width = tight ? 267 : 492;
+            commandRow.Width = ScaleUi(tight ? 267 : 492);
             _sourceBadge.Visible = !narrow;
-            _languagePicker.Left = narrow ? 13 : 163;
-            _languagePicker.Width = narrow ? 107 : 132;
+            _languagePicker.Left = ScaleUi(narrow ? 13 : 163);
+            _languagePicker.Width = ScaleUi(narrow ? 107 : 132);
             _wrapToggle.Visible = wide;
             _lineToggle.Visible = wide;
-            _wrapToggle.Left = _languagePicker.Right + 12;
-            _lineToggle.Left = _wrapToggle.Right + 4;
+            _wrapToggle.Left = _languagePicker.Right + ScaleUi(12);
+            _lineToggle.Left = _wrapToggle.Right + ScaleUi(4);
         };
 
         var separatorTop = new Panel { Dock = DockStyle.Top, Height = 1, Tag = "border", BackColor = Theme.Border };
@@ -516,12 +519,14 @@ public sealed partial class MainForm : Form
         };
         _editor.TextChanged += (_, _) =>
         {
+            if (_syntaxPainter?.IsPainting == true) return;
+            _documentRevision++;
             if (!_importing) _modified = true;
             if (_editor.TextLength > 0) _editingBlank = true;
             RefreshEmptyState();
             // An old stopped session must not display 17.8% progress on
             // an empty or newly edited source. Keep the optional old report.
-            if (!_engine.IsRunning && !_countingDown && !_ideBusy &&
+            if (!_sessions.IsBusy &&
                 _progress is not null && _progress.Value != 0)
             {
                 ResetSourceProgress();
@@ -529,13 +534,15 @@ public sealed partial class MainForm : Form
             }
             _statsTimer.Stop();
             _statsTimer.Start();
-            _syntaxPainter!.Schedule();
             _gutter!.Invalidate();
-            if (_searchPanel.Visible) FindInEditor(true, quiet: true);
-            UpdateStats();
             UpdateButtons();
         };
-        _editor.SelectionChanged += (_, _) => { UpdateCaret(); _gutter!.Invalidate(); };
+        _editor.SelectionChanged += (_, _) =>
+        {
+            if (_syntaxPainter?.IsPainting == true) return;
+            UpdateCaret();
+            _gutter!.Invalidate();
+        };
         _editor.VScroll += (_, _) => _gutter!.Invalidate();
         _editor.MouseWheel += (_, _) => _gutter!.Invalidate();
         _editor.KeyDown += (_, e) =>
@@ -633,7 +640,12 @@ public sealed partial class MainForm : Form
             FileName = _settings.SourceFileName,
             Language = _settings.CodeLanguage
         };
-        _statsTimer.Tick += (_, _) => { _statsTimer.Stop(); UpdateStats(); };
+        _statsTimer.Tick += (_, _) =>
+        {
+            _statsTimer.Stop();
+            UpdateStats();
+            if (_searchPanel.Visible) FindInEditor(true, quiet: true, preserveSelection: true);
+        };
 
         var editorMeta = new Panel
         {
@@ -661,11 +673,12 @@ public sealed partial class MainForm : Form
         editorMeta.Controls.AddRange([_language, _caretInfo, _stats, _wordCount]);
         editorMeta.Resize += (_, _) =>
         {
-            var tight = editorMeta.ClientSize.Width < 670;
+            var width = editorMeta.ClientSize.Width;
+            var tight = width < ScaleUi(670);
             _wordCount.Visible = !tight;
-            _language.Width = tight ? 160 : 205;
-            _stats.Width = tight ? 122 : 166;
-            _caretInfo.Width = tight ? 100 : 115;
+            _language.Width = Math.Min(ScaleUi(tight ? 160 : 205), Math.Max(1, width / 3));
+            _stats.Width = Math.Min(ScaleUi(tight ? 122 : 166), Math.Max(1, width / 3));
+            _caretInfo.Width = Math.Min(ScaleUi(tight ? 100 : 115), Math.Max(1, width / 3));
         };
 
         editorMain.Controls.Add(_editorSurface);
@@ -727,7 +740,7 @@ public sealed partial class MainForm : Form
         var actions = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill, Tag = "surface", BackColor = Theme.Surface,
-            WrapContents = false, AutoScroll = true,
+            WrapContents = false, AutoScroll = false,
             Padding = new Padding(0, 4, 0, 0)
         };
         _start = new StudioButton { Text = "▶    Начать набор", Width = 184, Height = 40, Tone = ButtonTone.Primary };
@@ -739,21 +752,35 @@ public sealed partial class MainForm : Form
             Tone = ButtonTone.Quiet
         };
         _start.Click += async (_, _) => await StartWithCountdownAsync();
-        _pause.Click += (_, _) => { _engine.TogglePause(); UpdateButtons(); };
+        _pause.Click += (_, _) => ToggleSessionPause();
         _stop.Click += (_, _) => StopTyping();
         _diagnostics.Click += async (_, _) => await CheckTargetAsync();
         actions.Controls.AddRange([_start, _pause, _stop, _diagnostics]);
-        actions.Resize += (_, _) =>
+        void LayoutRunButtons()
         {
-            var tight = actions.ClientSize.Width < 530;
-            _start.Width = tight ? 135 : 184;
-            _pause.Width = tight ? 107 : 141;
-            _stop.Width = tight ? 105 : 151;
-            _diagnostics.Width = tight ? 104 : 171;
-            _start.Text = tight ? "▶   Начать" : "▶    Начать набор";
-            _stop.Text = tight ? "■   Стоп" : "■    Остановить";
-            _diagnostics.Text = tight ? "◉  Окно" : "◉   Проверить окно";
-        };
+            var buttons = new[] { _start, _pause, _stop, _diagnostics };
+            var available = actions.ClientSize.Width - actions.Padding.Horizontal -
+                buttons.Sum(button => button.Margin.Horizontal);
+            var widths = WindowGeometry.RunButtonWidths(available, DeviceDpi);
+            var tight = available < ScaleUi(647);
+            for (var i = 0; i < buttons.Length; i++)
+            {
+                buttons[i].Width = widths[i];
+                buttons[i].Height = Math.Max(1, Math.Min(ScaleUi(40),
+                    actions.ClientSize.Height - actions.Padding.Vertical - buttons[i].Margin.Vertical));
+            }
+            _start.Text = tight ? "▶ Начать" : "▶    Начать набор";
+            _stop.Text = tight ? "■ Стоп" : "■    Остановить";
+            _diagnostics.Text = tight ? "◉ Окно" : "◉   Проверить окно";
+        }
+        actions.Resize += (_, _) => LayoutRunButtons();
+        DpiChanged += (_, _) => BeginInvoke(new Action(() =>
+        {
+            if (_closing || IsDisposed) return;
+            FitToWorkingArea();
+            ApplyCompactLayout();
+            LayoutRunButtons();
+        }));
         bottomLayout.Controls.Add(actions, 0, 2);
 
         var footerInfo = new Panel
@@ -772,7 +799,7 @@ public sealed partial class MainForm : Form
         footerInfo.Controls.Add(_hotkeys);
         footerInfo.Controls.Add(_estimateLabel);
         footerInfo.Resize += (_, _) =>
-            _estimateLabel.Visible = footerInfo.ClientSize.Width >= 665;
+            _estimateLabel.Visible = footerInfo.ClientSize.Width >= ScaleUi(665);
         bottomLayout.Controls.Add(footerInfo, 0, 3);
         commandCard.Controls.Add(bottomLayout);
         footerPadding.Controls.Add(commandCard);
@@ -799,45 +826,74 @@ public sealed partial class MainForm : Form
         UpdateVisualButtons();
         UpdateCaret();
 
-        _engine.StatusChanged += message => Ui(() => SetStatus(message));
-        _engine.ProgressChanged += (completed, total) => Ui(() =>
+        _engine.StatusChanged += message =>
         {
-            var percent = Math.Clamp(total == 0 ? 0 : (int)((long)completed * 1000 / total), 0, 1000);
-            _progress.Value = percent;
-            _progressPercent.Text = $"{percent / 10.0:0.0}%";
-        });
-
-        _ideBridge.ConnectionChanged += connected => Ui(() =>
-        {
-            if (!connected && _vsCodeSessionId is not null)
+            var lease = _sessions.Current;
+            Ui(() =>
             {
-                _engine.Stop();
-                SetStatus("VS Code отключился. Набор остановлен.");
-            }
-            else if (connected && !_engine.IsRunning && !_ideBusy)
-                SetStatus("VS Code: расширение KeyER подключено.");
-        });
+                if (_sessions.IsCurrent(lease) &&
+                    _sessions.Phase is SessionPhase.Typing or SessionPhase.Paused)
+                    SetStatus(message);
+            });
+        };
+        _engine.ProgressChanged += (completed, total) =>
+        {
+            var lease = _sessions.Current;
+            Ui(() =>
+            {
+                if (_sessions.IsCurrent(lease) &&
+                    _sessions.Phase is SessionPhase.Typing or SessionPhase.Paused)
+                    SetProgress(completed, total);
+            });
+        };
+
+        _ideBridge.ConnectionChanged += connected =>
+        {
+            var lease = _sessions.Current;
+            Ui(() =>
+            {
+                if (!connected && _sessions.IsCurrent(lease) && _vsCodeSessionId is not null)
+                {
+                    StopTyping();
+                    SetStatus("VS Code отключился. Сессия остановлена.");
+                }
+                else if (connected && !_sessions.IsBusy)
+                    SetStatus("VS Code: расширение KeyER подключено.");
+            });
+        };
         _ideBridge.SessionInvalidated += session => Ui(() =>
         {
             if (_vsCodeSessionId == session)
             {
-                _engine.Stop();
-                SetStatus("Редактор VS Code изменился — набор остановлен.");
+                StopTyping();
+                SetStatus("Редактор VS Code изменился — сессия остановлена.");
             }
         });
-        _visualStudioMonitor.Tick += (_, _) =>
+        _visualStudioMonitor.Tick += async (_, _) =>
         {
-            if (_visualStudioSession is not null && _engine.IsRunning &&
-                !_visualStudioSession.IsStillActive())
+            var lease = _sessions.Current;
+            if (_monitorPending || lease is null || _visualStudioSession is not { } visualStudio ||
+                !_engine.IsRunning || lease.Phase != SessionPhase.Typing) return;
+            _monitorPending = true;
+            try
             {
-                _engine.Stop();
-                SetStatus("Активный документ Visual Studio изменился. Набор остановлен.");
+                var active = await VisualStudioDteSession.RunStaAsync(visualStudio.IsStillActive, lease.Token);
+                if (!active && _sessions.IsCurrent(lease) && lease.Phase == SessionPhase.Typing)
+                {
+                    StopTyping();
+                    SetStatus("Активный документ Visual Studio изменился. Набор остановлен.");
+                }
             }
+            catch (OperationCanceledException) { }
+            finally { _monitorPending = false; }
         };
 
         Shown += (_, _) =>
         {
             Theme.ApplyWindowFrame(this);
+            FitToWorkingArea();
+            ApplyCompactLayout();
+            LayoutRunButtons();
             if (Environment.GetEnvironmentVariable("KEYER_UI_PREVIEW") == "1") return;
             RegisterHotkeys(showWarnings: true);
             _ideBridge.Start();
@@ -850,12 +906,24 @@ public sealed partial class MainForm : Form
         ResizeEnd += (_, _) =>
         {
             if (WindowState != FormWindowState.Normal) return;
-            _settings.WindowWidth = Width;
-            _settings.WindowHeight = Height;
+            FitToWorkingArea();
+            ApplyCompactLayout();
+            _settings.WindowWidth = WindowGeometry.Unscale(Width, DeviceDpi);
+            _settings.WindowHeight = WindowGeometry.Unscale(Height, DeviceDpi);
             PersistSettings();
         };
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        Disposed += (_, _) => Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         FormClosing += (_, e) =>
         {
+            if (_sessions.IsBusy)
+            {
+                e.Cancel = true;
+                _closeRequested = true;
+                StopTyping();
+                return;
+            }
+            _closeRequested = false;
             if (Environment.GetEnvironmentVariable("KEYER_UI_PREVIEW") != "1" &&
                 _modified && _editor.TextLength > 0 &&
                 !StudioDialog.Confirm(this, "Закрыть KeyER?",
@@ -863,10 +931,10 @@ public sealed partial class MainForm : Form
                     "Можно отменить закрытие и сохранить исходник через Ctrl+S."))
             {
                 e.Cancel = true;
+                UpdateButtons();
                 return;
             }
-            _idePreflight?.Cancel();
-            _countdownCts?.Cancel();
+            _closing = true;
             _engine.Stop();
             _visualStudioMonitor.Stop();
             _visualStudioMonitor.Dispose();
@@ -878,6 +946,20 @@ public sealed partial class MainForm : Form
             UnregisterHotkeys();
         };
     }
+
+    private int ScaleUi(int value) => WindowGeometry.Scale(value, DeviceDpi);
+
+    private void FitToWorkingArea()
+    {
+        if (WindowState != FormWindowState.Normal) return;
+        var area = Screen.FromControl(this).WorkingArea;
+        MinimumSize = WindowGeometry.Minimum(area, DeviceDpi);
+        var fitted = WindowGeometry.Fit(Bounds, area, DeviceDpi);
+        if (Bounds != fitted) Bounds = fitted;
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e) =>
+        Ui(() => { FitToWorkingArea(); ApplyCompactLayout(); });
 
     private void BeginManualEntry()
     {
@@ -903,7 +985,7 @@ public sealed partial class MainForm : Form
 
     private void SwitchMode(TypingMode mode)
     {
-        if (_engine.IsRunning || _countingDown || _ideBusy) return;
+        if (_sessions.IsBusy) return;
         _settings.Mode = mode;
         _registering = true;
         _mode.SelectedIndex = (int)mode;
@@ -937,7 +1019,7 @@ public sealed partial class MainForm : Form
         else _editor.Focus();
     }
 
-    private void FindInEditor(bool forward, bool quiet = false)
+    private void FindInEditor(bool forward, bool quiet = false, bool preserveSelection = false)
     {
         _search.Update(_editor.Text, _findField.Text, _caseSensitive);
         var total = _search.Offsets.Count;
@@ -958,8 +1040,11 @@ public sealed partial class MainForm : Form
         var index = _search.Next(start, forward, includeCurrent: quiet);
         if (index >= 0)
         {
-            _editor.Select(index, _search.Length);
-            _editor.ScrollToCaret();
+            if (!preserveSelection)
+            {
+                _editor.Select(index, _search.Length);
+                _editor.ScrollToCaret();
+            }
             var ordinal = _search.OrdinalAt(index);
             _findCount.Text = $"{ordinal} из {total}" + (_search.Truncated ? "+" : "");
             if (!quiet) _findField.Focus();
@@ -1036,8 +1121,8 @@ public sealed partial class MainForm : Form
         if (_wrapToggle is null || _lineToggle is null) return;
         _wrapToggle.Tone = _wordWrap ? ButtonTone.Outline : ButtonTone.Quiet;
         _wrapToggle.Text = _wordWrap ? "↵  Перенос: вкл" : "⇄  Перенос";
-        _wrapToggle.Width = _wordWrap ? 133 : 106;
-        _lineToggle.Left = _wrapToggle.Right + 4;
+        _wrapToggle.Width = ScaleUi(_wordWrap ? 133 : 106);
+        _lineToggle.Left = _wrapToggle.Right + ScaleUi(4);
         _lineToggle.Tone = _settings.ShowLineNumbers
             ? ButtonTone.Outline : ButtonTone.Quiet;
         _lineToggle.Text = _settings.ShowLineNumbers ? "№  Строки" : "№  Без строк";
@@ -1046,12 +1131,15 @@ public sealed partial class MainForm : Form
     private void ApplyCompactLayout()
     {
         var compact = _settings.CompactMode;
-        _root.ColumnStyles[0].Width = _focusMode ? 0 : compact ? 191 : 231;
-        _mainLayout.RowStyles[0].Height = _focusMode ? 75 : compact ? 78 : 94;
+        // On low logical resolutions retain the emergency controls and editor.
+        var narrow = ClientSize.Width < ScaleUi(710) || ClientSize.Height < ScaleUi(510);
+        _sidebar.Visible = !_focusMode && !narrow;
+        _root.ColumnStyles[0].Width = _focusMode || narrow ? 0 : ScaleUi(compact ? 191 : 231);
+        _mainLayout.RowStyles[0].Height = ScaleUi(_focusMode || narrow ? 75 : compact ? 78 : 94);
         // The persistent Start/Pause/Stop bar must stay at least 44 px tall.
-        _mainLayout.RowStyles[2].Height = 149;
+        _mainLayout.RowStyles[2].Height = ScaleUi(149);
         _pageTitle.Font = Theme.UiFont(compact ? 16F : 19F, FontStyle.Bold);
-        _pageSubtitle.Visible = !compact && !_focusMode && _pageHeader.ClientSize.Width >= 885;
+        _pageSubtitle.Visible = !compact && !_focusMode && _pageHeader.ClientSize.Width >= ScaleUi(885);
         _pageHeader.Invalidate();
     }
 
@@ -1143,8 +1231,8 @@ public sealed partial class MainForm : Form
 
     private void Ui(Action action)
     {
-        if (IsDisposed || !IsHandleCreated) return;
-        try { BeginInvoke(action); }
+        if (_closing || IsDisposed || !IsHandleCreated) return;
+        try { BeginInvoke(new Action(() => { if (!_closing && !IsDisposed) action(); })); }
         catch (InvalidOperationException) { /* Window is closing. */ }
     }
 
@@ -1162,20 +1250,10 @@ public sealed partial class MainForm : Form
     private void UpdateStats()
     {
         if (_editor is null || _wordCount is null) return;
-        var content = _editor.Text;
-        var words = 0;
-        var inside = false;
-        foreach (var c in content)
-        {
-            if (char.IsLetterOrDigit(c))
-            {
-                if (!inside) words++;
-                inside = true;
-            }
-            else inside = false;
-        }
-        _stats.Text = $"{_editor.TextLength:N0} символов";
-        _wordCount.Text = $"{words:N0} слов";
+        _editorStatistics.Refresh(_documentRevision, () => _editor.Text);
+        var content = _editorStatistics.Content;
+        _stats.Text = $"{content.Length:N0} символов";
+        _wordCount.Text = $"{_editorStatistics.Words:N0} слов";
         _languagePicker.Visible = _settings.Mode == TypingMode.Code;
         _language.Text = _settings.Mode == TypingMode.Text
             ? "TEXT  /  " + (_settings.GetProfile().TextEnter == TextEnterMode.ShiftEnter
@@ -1214,26 +1292,56 @@ public sealed partial class MainForm : Form
 
     private void UpdateButtons()
     {
-        var running = _engine.IsRunning;
-        _start.Enabled = !running && !_countingDown && !_ideBusy && !_checkingTarget && _editor.TextLength > 0;
-        _diagnostics.Enabled = !running && !_countingDown && !_ideBusy && !_checkingTarget;
-        _sessionReportButton.Enabled = _lastSessionReport is not null && !running && !_countingDown && !_ideBusy;
-        _pause.Enabled = running;
-        _stop.Enabled = running || _countingDown || _ideBusy || _checkingTarget;
-        _pause.Text = _engine.IsPaused ? "▶    Продолжить" : "Ⅱ    Пауза";
-        _mode.Enabled = !running && !_countingDown && !_ideBusy;
-        _profiles.Enabled = !running && !_countingDown && !_ideBusy;
-        _textModeButton.Enabled = !running && !_countingDown && !_ideBusy;
-        _codeModeButton.Enabled = !running && !_countingDown && !_ideBusy;
-        _saveSource.Enabled = !running && !_countingDown && !_ideBusy && _editor.TextLength > 0;
-        _languagePicker.Enabled = !running && !_ideBusy;
-        _editor.ReadOnly = running || _ideBusy;
-        _findField.Enabled = !running && !_ideBusy;
+        var busy = _sessions.IsBusy || _closeRequested;
+        var phase = _sessions.Phase;
+        _start.Enabled = !busy && _editor.TextLength > 0;
+        _diagnostics.Enabled = !busy;
+        _sessionReportButton.Enabled = _lastSessionReport is not null && !busy;
+        _pause.Enabled = (phase is SessionPhase.Typing or SessionPhase.Paused) && _engine.IsRunning;
+        _stop.Enabled = busy && phase != SessionPhase.Stopping;
+        _pause.Text = phase == SessionPhase.Paused ? "▶ Продолжить" : "Ⅱ Пауза";
+        _mode.Enabled = !busy;
+        _profiles.Enabled = !busy;
+        _textModeButton.Enabled = !busy;
+        _codeModeButton.Enabled = !busy;
+        _saveSource.Enabled = !busy && _editor.TextLength > 0;
+        _languagePicker.Enabled = !busy;
+        _editor.ReadOnly = busy;
+        _findField.Enabled = !busy;
+    }
+
+    private void SetProgress(int completed, int total)
+    {
+        var percent = Math.Clamp(total == 0 ? 0 : (int)((long)completed * 1000 / total), 0, 1000);
+        _progress.Value = percent;
+        _progressPercent.Text = $"{percent / 10.0:0.0}%";
+    }
+
+    private void ToggleSessionPause()
+    {
+        var lease = _sessions.Current;
+        if (lease is null || !_engine.IsRunning) return;
+        var next = lease.Phase switch
+        {
+            SessionPhase.Typing => SessionPhase.Paused,
+            SessionPhase.Paused => SessionPhase.Typing,
+            _ => SessionPhase.Idle
+        };
+        if (!_sessions.TryTransition(lease, next)) return;
+        _engine.TogglePause();
+        UpdateButtons();
+    }
+
+    private void FinishSession(SessionLease lease)
+    {
+        if (!_sessions.Finish(lease) || _closing || IsDisposed) return;
+        UpdateButtons();
+        if (_closeRequested) BeginInvoke(new Action(Close));
     }
 
     private void OpenFile()
     {
-        if (_engine.IsRunning || _countingDown || _ideBusy)
+        if (_sessions.IsBusy)
         {
             SetStatus("Остановите набор перед импортом.");
             return;
@@ -1250,7 +1358,7 @@ public sealed partial class MainForm : Form
 
     private void OpenSettings()
     {
-        if (_engine.IsRunning || _countingDown || _ideBusy)
+        if (_sessions.IsBusy)
         {
             SetStatus("Сначала остановите текущий набор.");
             return;
@@ -1281,44 +1389,35 @@ public sealed partial class MainForm : Form
 
     private async Task CheckTargetAsync()
     {
-        if (_engine.IsRunning || _countingDown || _ideBusy || _checkingTarget) return;
-        _checkingTarget = true;
-        _countdownCts = new CancellationTokenSource();
+        if (_closing || _closeRequested) return;
+        var lease = _sessions.TryBegin(SessionPhase.CheckingTarget);
+        if (lease is null) return;
         UpdateButtons();
         try
         {
             for (var remaining = 3; remaining > 0; remaining--)
             {
                 SetStatus($"Проверка окна через {remaining} сек. Перейдите в редактор и установите курсор.");
-                await Task.Delay(1000, _countdownCts.Token);
+                await Task.Delay(1000, lease.Token);
             }
-            _countdownCts.Token.ThrowIfCancellationRequested();
-            var report = TargetCompatibility.Inspect(Native.GetForegroundWindow());
-            _checkingTarget = false;
-            UpdateButtons();
-            SetStatus(report.CanType ? "Окно готово к попытке ввода. Проверьте фокус курсора."
-                                    : report.Summary);
+            lease.Token.ThrowIfCancellationRequested();
+            var target = Native.GetForegroundWindow();
+            var report = TargetCompatibility.Inspect(target);
+            SetStatus(report.CanType && Native.CaptureTarget(target) is not null
+                ? "Окно и фокусный контрол найдены. Проверьте положение курсора."
+                : report.CanType ? "Не удалось подтвердить фокусный контрол." : report.Summary);
             using var form = new TargetDiagnosticsForm(report);
             form.ShowDialog(this);
         }
-        catch (OperationCanceledException)
-        {
-            SetStatus("Проверка совместимости отменена.");
-        }
-        finally
-        {
-            _checkingTarget = false;
-            _countdownCts?.Dispose();
-            _countdownCts = null;
-            UpdateButtons();
-        }
+        catch (OperationCanceledException) { SetStatus("Проверка совместимости отменена."); }
+        finally { FinishSession(lease); }
     }
 
     private async Task StartWithCountdownAsync()
     {
-        if (_engine.IsRunning || _countingDown || _ideBusy || _checkingTarget) return;
-        _countdownCts = new CancellationTokenSource();
-        _countingDown = true;
+        if (_closing || _closeRequested || _editor.TextLength == 0) return;
+        var lease = _sessions.TryBegin(SessionPhase.Countdown);
+        if (lease is null) return;
         UpdateButtons();
         try
         {
@@ -1326,49 +1425,60 @@ public sealed partial class MainForm : Form
             for (var remaining = seconds; remaining > 0; remaining--)
             {
                 SetStatus($"Переключитесь в нужное окно и установите курсор — старт через {remaining}...");
-                await Task.Delay(1000, _countdownCts.Token);
+                await Task.Delay(1000, lease.Token);
             }
-            _countdownCts.Token.ThrowIfCancellationRequested();
-            await StartNowAsync(Native.GetForegroundWindow(), _countdownCts.Token);
+            lease.Token.ThrowIfCancellationRequested();
+            if (_sessions.TryTransition(lease, SessionPhase.Preflight))
+                await RunSessionAsync(lease, Native.GetForegroundWindow());
         }
         catch (OperationCanceledException) { SetStatus("Запуск отменён."); }
-        finally
-        {
-            _countingDown = false;
-            _countdownCts.Dispose();
-            _countdownCts = null;
-            UpdateButtons();
-        }
+        finally { FinishSession(lease); }
     }
 
     private async Task StartNowAsync(IntPtr target, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (_engine.IsRunning || _ideBusy || _checkingTarget) return;
-        if (string.IsNullOrEmpty(_editor.Text))
-        {
-            SetStatus("Сначала вставьте или откройте текст.");
-            return;
-        }
-        var readiness = TargetCompatibility.Inspect(target);
-        if (!readiness.CanType)
-        {
-            SetStatus(readiness.Summary + " " + readiness.Guidance);
-            return;
-        }
-
-        _ideBusy = true;
-        _idePreflight = new CancellationTokenSource();
-        _progress.Value = 0;
-        _progressPercent.Text = "0%";
+        if (_closing || _closeRequested || _editor.TextLength == 0) return;
+        var lease = _sessions.TryBegin(SessionPhase.Preflight, cancellationToken);
+        if (lease is null) return;
         UpdateButtons();
+        try { await RunSessionAsync(lease, target); }
+        finally { FinishSession(lease); }
+    }
+
+    private void SetVerification(VerificationState result)
+    {
+        if (_lastSessionReport is not null)
+            _lastSessionReport = _lastSessionReport with { Verification = result };
+    }
+
+    private async Task RunSessionAsync(SessionLease lease, IntPtr target)
+    {
+        var token = lease.Token;
         var snapshot = _editor.Text;
         var expected = snapshot.Replace("\r\n", "\n").Replace('\r', '\n');
         var profile = _settings.GetProfile().Clone();
+        var mode = _settings.Mode;
+        var fileName = _settings.SourceFileName;
+        var language = _settings.CodeLanguage;
+        var stopwatch = new System.Diagnostics.Stopwatch();
+        var readiness = TargetCompatibility.Inspect(target);
+        ResetSourceProgress();
 
         try
         {
-            if (_settings.Mode == TypingMode.Code && profile.CodeIntegrity != CodeIntegrityMode.Off)
+            token.ThrowIfCancellationRequested();
+            if (!readiness.CanType)
+            {
+                SetStatus(readiness.Summary + " " + readiness.Guidance);
+                return;
+            }
+            if (Native.CaptureTarget(target) is not { } binding)
+            {
+                SetStatus("Фокусное поле не подтверждено. Установите курсор и повторите запуск.");
+                return;
+            }
+            if (mode == TypingMode.Code && profile.CodeIntegrity != CodeIntegrityMode.Off)
             {
                 var process = Native.GetWindowProcessName(target) ?? "";
                 if (process.Equals("Code", StringComparison.OrdinalIgnoreCase) ||
@@ -1376,29 +1486,45 @@ public sealed partial class MainForm : Form
                 {
                     if (!_ideBridge.IsConnected)
                     {
-                        SetStatus("VS Code: установите расширение KeyER IDE и перезапустите редактор. " +
-                            "Или отключите проверку IDE в профиле.");
+                        SetStatus("VS Code: требуется подключённое расширение KeyER IDE.");
                         return;
                     }
 
+                    // The desktop chooses the ID before requesting preparation.
+                    // A cancelled/late prepare can therefore always be released.
+                    _vsCodeSessionId = lease.Id;
                     var preflight = await _ideBridge.RequestAsync("prepare",
-                        new { sourceLength = expected.Length }, _idePreflight.Token);
+                        new { sourceLength = expected.Length, sessionId = lease.Id, protocol = 2 }, token);
+                    token.ThrowIfCancellationRequested();
                     if (!preflight.GetProperty("ok").GetBoolean())
                     {
                         SetStatus("VS Code: " + BridgeError(preflight));
                         return;
                     }
-                    _vsCodeSessionId = preflight.GetProperty("sessionId").GetString();
-                    SetStatus("VS Code: пустой редактор подтверждён; запускаю проверяемый набор.");
+                    if (preflight.GetProperty("sessionId").GetString() != lease.Id ||
+                        !preflight.TryGetProperty("protocol", out var protocol) || protocol.GetInt32() != 2)
+                    {
+                        // Release a legacy session as well, then require matching versions.
+                        _vsCodeSessionId = preflight.GetProperty("sessionId").GetString();
+                        SetStatus("Обновите расширение KeyER IDE до версии 1.2.1.");
+                        return;
+                    }
+                    SetStatus("VS Code: пустой редактор подтверждён.");
                 }
                 else if (process.Equals("devenv", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (!VisualStudioDteSession.TryPrepare(target,
-                        out _visualStudioSession, out var diagnostic))
+                    var prepared = await VisualStudioDteSession.RunStaAsync(() =>
                     {
-                        SetStatus(diagnostic);
+                        var success = VisualStudioDteSession.TryPrepare(target, out var session, out var diagnostic);
+                        return (success, session, diagnostic);
+                    }, token);
+                    token.ThrowIfCancellationRequested();
+                    if (!prepared.success)
+                    {
+                        SetStatus(prepared.diagnostic);
                         return;
                     }
+                    _visualStudioSession = prepared.session;
                     _visualStudioMonitor.Start();
                 }
                 else
@@ -1407,94 +1533,124 @@ public sealed partial class MainForm : Form
                         "Для других программ отключите её в профиле.");
                     return;
                 }
-
-                if (Native.GetForegroundWindow() != target)
-                {
-                    SetStatus("Активное окно изменилось до начала набора.");
-                    return;
-                }
             }
 
-            // Stop can arrive while an IDE preflight is awaiting a reply.
-            // Recheck both cancellation sources at the final hand-off: once
-            // keyboard input begins it must never revive a cancelled attempt.
-            cancellationToken.ThrowIfCancellationRequested();
-            _idePreflight.Token.ThrowIfCancellationRequested();
-            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-            var activeTask = _engine.StartAsync(snapshot, _settings.Mode, profile, target,
-                _settings.SourceFileName, _settings.CodeLanguage);
+            token.ThrowIfCancellationRequested();
+            if (!Native.MatchesTarget(binding))
+            {
+                SetStatus("Целевое окно или поле изменилось до начала набора.");
+                return;
+            }
+            if (!_sessions.TryTransition(lease, SessionPhase.Typing)) return;
+            stopwatch.Start();
+            var activeTask = _engine.StartBoundAsync(snapshot, mode, profile, binding,
+                fileName, language, token);
             UpdateButtons();
             await activeTask;
             stopwatch.Stop();
+            _visualStudioMonitor.Stop();
+            SetProgress(_engine.LastProcessedCharacters, _engine.LastTotalCharacters);
             _lastSessionReport = TypingSessionReport.Create(
                 _engine.LastOutcome, _engine.LastProcessedCharacters,
                 _engine.LastTotalCharacters, stopwatch.Elapsed, readiness.ProcessLabel);
-            _tips.SetToolTip(_sessionReportButton, _lastSessionReport.Title +
-                ". Нажмите для подробностей и безопасного восстановления.");
-            UpdateButtons();
+            _tips.SetToolTip(_sessionReportButton, _lastSessionReport.Title + ". Нажмите для подробностей.");
+            token.ThrowIfCancellationRequested();
+            SetStatus(_engine.LastStatus);
+            if (_engine.LastOutcome != TypingOutcome.Completed) return;
 
-            _visualStudioMonitor.Stop();
-            if (_vsCodeSessionId is not null)
+            if (_vsCodeSessionId is null && _visualStudioSession is null) return;
+            if (!_sessions.TryTransition(lease, SessionPhase.Verifying)) return;
+            SetVerification(VerificationState.Pending);
+            UpdateButtons();
+            if (!Native.MatchesTarget(binding))
             {
-                var sessionId = _vsCodeSessionId;
-                if (_engine.LastOutcome == TypingOutcome.Completed)
-                {
-                    SetStatus("VS Code: сравниваю результат с исходным кодом...");
-                    try
-                    {
-                        var result = await _ideBridge.RequestAsync("complete",
-                            new { sessionId, source = expected,
-                                strategy = profile.CodeIntegrity == CodeIntegrityMode.VerifyAndRepair
-                                    ? "repair" : "verify" }, timeoutMilliseconds: 12000);
-                        if (!result.GetProperty("ok").GetBoolean())
-                            SetStatus("VS Code: " + BridgeError(result));
-                        else if (result.GetProperty("matched").GetBoolean())
-                            SetStatus(result.GetProperty("repaired").GetBoolean()
-                                ? "VS Code: код исправлен и совпадает с исходным."
-                                : "VS Code: код полностью совпадает с исходным.");
-                        else
-                            SetStatus("VS Code: код отличается от исходника. " +
-                                "Выберите разрешённое исправление в настройках профиля.");
-                    }
-                    catch (Exception ex) when (ex is IOException or TimeoutException or InvalidOperationException)
-                    {
-                        DiagnosticLog.Error("vscode-complete", ex);
-                        SetStatus("VS Code: не удалось завершить сверку. Проверьте редактор вручную.");
-                    }
-                }
-                else
-                {
-                    try { await _ideBridge.RequestAsync("cancel", new { sessionId },
-                        timeoutMilliseconds: 1200); }
-                    catch { /* Extension may already have invalidated the session. */ }
-                }
+                SetVerification(VerificationState.Cancelled);
+                SetStatus("Фокусное поле изменилось. Сверка отменена.");
+                return;
             }
-            else if (_visualStudioSession is not null &&
-                     _engine.LastOutcome == TypingOutcome.Completed)
+            if (_vsCodeSessionId is { } sessionId)
             {
-                var (matched, repaired, message) =
-                    _visualStudioSession.Finish(expected, profile.CodeIntegrity);
-                SetStatus(message);
+                SetStatus("VS Code: сравниваю результат с исходным кодом...");
+                var result = await _ideBridge.RequestAsync("inspect",
+                    new { sessionId, source = expected }, token, 12000);
+                token.ThrowIfCancellationRequested();
+                if (!result.GetProperty("ok").GetBoolean())
+                {
+                    SetVerification(VerificationState.Failed);
+                    SetStatus("VS Code: " + BridgeError(result));
+                    return;
+                }
+                if (result.GetProperty("matched").GetBoolean())
+                {
+                    SetVerification(VerificationState.Matched);
+                    SetStatus("VS Code: код полностью совпадает с исходным.");
+                    return;
+                }
+                if (profile.CodeIntegrity != CodeIntegrityMode.VerifyAndRepair)
+                {
+                    SetVerification(VerificationState.Different);
+                    SetStatus("VS Code: код отличается от исходника; изменений не внесено.");
+                    return;
+                }
+                token.ThrowIfCancellationRequested();
+                if (!Native.MatchesTarget(binding))
+                {
+                    SetVerification(VerificationState.Cancelled);
+                    SetStatus("Фокусное поле изменилось. Исправление отменено.");
+                    return;
+                }
+                result = await _ideBridge.RequestAsync("complete",
+                    new { sessionId, source = expected, strategy = "repair",
+                        expectedVersion = result.GetProperty("version").GetInt32() }, token, 12000);
+                token.ThrowIfCancellationRequested();
+                SetVerification(!result.GetProperty("ok").GetBoolean() ? VerificationState.Failed
+                    : !result.GetProperty("matched").GetBoolean() ? VerificationState.Different
+                    : result.GetProperty("repaired").GetBoolean() ? VerificationState.Repaired
+                    : VerificationState.Matched);
+                SetStatus(!result.GetProperty("ok").GetBoolean() ? "VS Code: " + BridgeError(result)
+                    : result.GetProperty("matched").GetBoolean()
+                        ? "VS Code: код исправлен и повторно проверен."
+                        : "VS Code: расхождение осталось; проверьте код вручную.");
+            }
+            else if (_visualStudioSession is { } visualStudio)
+            {
+                SetStatus("Visual Studio: сверяю итоговый документ...");
+                var result = await VisualStudioDteSession.RunStaAsync(
+                    () => visualStudio.Finish(expected, profile.CodeIntegrity, token, binding), token);
+                token.ThrowIfCancellationRequested();
+                SetVerification(result.matched ? (result.repaired ? VerificationState.Repaired : VerificationState.Matched) : VerificationState.Failed);
+                SetStatus(result.message);
             }
         }
         catch (OperationCanceledException)
         {
-            SetStatus("Запуск отменён.");
+            if (_lastSessionReport?.Verification == VerificationState.Pending && stopwatch.Elapsed > TimeSpan.Zero)
+                SetVerification(VerificationState.Cancelled);
+            SetStatus("Сессия отменена. Проверьте целевой документ; уже выполненные действия не откатываются.");
         }
         catch (Exception ex)
         {
-            DiagnosticLog.Error("ide-start", ex);
-            SetStatus("Не удалось начать набор: " + ex.Message);
+            if (_lastSessionReport?.Verification == VerificationState.Pending && stopwatch.Elapsed > TimeSpan.Zero)
+                SetVerification(VerificationState.Failed);
+            DiagnosticLog.Error("session", ex);
+            SetStatus("Не удалось завершить сессию. Проверьте целевой документ вручную: " + ex.GetType().Name);
         }
         finally
         {
             _visualStudioMonitor.Stop();
+            if (_vsCodeSessionId is { } sessionId)
+            {
+                try
+                {
+                    await _ideBridge.RequestAsync("cancel", new { sessionId },
+                        timeoutMilliseconds: 1200);
+                }
+                catch (Exception ex) { DiagnosticLog.Error("ide-cancel", ex); }
+            }
             _vsCodeSessionId = null;
             _visualStudioSession = null;
-            _ideBusy = false;
-            _idePreflight.Dispose();
-            _idePreflight = null;
-            UpdateButtons();
+            if (token.IsCancellationRequested)
+                SetStatus("Сессия остановлена. Уже выполненные действия не откатываются.");
         }
     }
 
@@ -1505,9 +1661,11 @@ public sealed partial class MainForm : Form
 
     private void StopTyping()
     {
-        _countdownCts?.Cancel();
-        _idePreflight?.Cancel();
-        _engine.Stop();
+        if (_sessions.Stop())
+        {
+            _engine.Stop();
+            SetStatus("Остановка сессии...");
+        }
         UpdateButtons();
     }
 
@@ -1549,11 +1707,10 @@ public sealed partial class MainForm : Form
             switch (m.WParam.ToInt32())
             {
                 case 1:
-                    if (!_countingDown && !_ideBusy) _ = StartNowAsync(Native.GetForegroundWindow());
+                    if (!_sessions.IsBusy) _ = StartNowAsync(Native.GetForegroundWindow());
                     break;
                 case 2:
-                    _engine.TogglePause();
-                    UpdateButtons();
+                    ToggleSessionPause();
                     break;
                 case 3:
                     StopTyping();

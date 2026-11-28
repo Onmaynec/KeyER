@@ -4,7 +4,7 @@ const vscode = require('vscode');
 const net = require('node:net');
 const crypto = require('node:crypto');
 
-const PIPE = '\\\\.\\pipe\\KeyER.IdeBridge.v1';
+const PIPE = '\\\\.\\pipe\\KeyER.IdeBridge.v2';
 const MAX_LINE = 2_000_000;
 const RECONNECT_MS = 1600;
 
@@ -99,7 +99,8 @@ function prepare(id, payload) {
         return;
     }
     activeSession = {
-        id: crypto.randomUUID(),
+        id: payload.protocol === 2 && typeof payload.sessionId === 'string' &&
+            /^[a-f0-9-]{36}$/i.test(payload.sessionId) ? payload.sessionId : crypto.randomUUID(),
         document,
         uri: document.uri.toString(),
         version: document.version,
@@ -108,74 +109,99 @@ function prepare(id, payload) {
     };
     reply(id, true, {
         sessionId: activeSession.id,
+        protocol: 2,
         editor: takeConfig(editor),
         message: 'Пустой редактор подтверждён, проверка результата включена.'
     });
 }
 
-async function complete(id, payload) {
-    if (!isSameSessionEditor() || !payload || payload.sessionId !== activeSession.id) {
+function validateSession(id, payload) {
+    // A late request must never invalidate a different, newer session.
+    if (!activeSession || !payload || payload.sessionId !== activeSession.id) {
+        reply(id, false, { error: 'Сессия уже завершена или не совпадает.' });
+        return undefined;
+    }
+    if (!isSameSessionEditor()) {
         invalidate('active-editor-changed');
         reply(id, false, { error: 'Активный редактор изменился, сверка отменена.' });
-        return;
+        return undefined;
     }
-    const session = activeSession;
-    activeSession = null;
-
     if (typeof payload.source !== 'string' ||
-        payload.source.length !== session.sourceLength ||
+        payload.source.length !== activeSession.sourceLength ||
         payload.source.length > 250000) {
         reply(id, false, { error: 'Размер проверяемого кода не совпадает с подготовленной сессией.' });
-        return;
+        return undefined;
     }
+    return activeSession;
+}
+
+function normalize(text) {
+    return text.replace(/\r\n?/g, '\n');
+}
+
+function inspect(id, payload) {
+    const session = validateSession(id, payload);
+    if (!session) return;
+    const document = session.document;
+    const expected = normalize(payload.source);
+    const matched = normalize(document.getText()) === expected;
+    reply(id, true, { matched, repaired: false, version: document.version, length: expected.length });
+}
+
+async function complete(id, payload, connection) {
+    const session = validateSession(id, payload);
+    if (!session) return;
     const editor = vscode.window.activeTextEditor;
     const document = editor.document;
-    const expected = payload.source.replace(/\r\n?/g, '\n');
-    const actual = document.getText().replace(/\r\n?/g, '\n');
-    if (actual === expected) {
-        reply(id, true, { matched: true, repaired: false, length: expected.length });
+    const expected = normalize(payload.source);
+    const actual = normalize(document.getText());
+    if (actual === expected || payload.strategy !== 'repair') {
+        activeSession = null;
+        reply(id, true, { matched: actual === expected, repaired: false, length: expected.length });
         return;
     }
-    if (payload.strategy !== 'repair') {
-        reply(id, true, { matched: false, repaired: false, length: expected.length });
+    // Repair is a separate, explicitly requested operation after inspection.
+    // Refuse a stale document version or an old client without this guard.
+    if (!Number.isSafeInteger(payload.expectedVersion) ||
+        payload.expectedVersion !== document.version ||
+        !vscode.window.state.focused || document !== session.document || document.isReadonly) {
+        activeSession = null;
+        reply(id, false, { error: 'Документ изменился после сверки или требуется обновление KeyER. Исправление отменено.' });
         return;
     }
-
-    if (!vscode.window.state.focused || document !== session.document ||
-        document.isReadonly) {
-        reply(id, false, { error: 'Документ больше не подходит для безопасной коррекции.' });
-        return;
-    }
-
     const documentEol = document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
     const fixedText = expected.replace(/\n/g, documentEol);
     const end = document.positionAt(document.getText().length);
+    activeSession = null;
     const applied = await editor.edit(builder => {
         builder.replace(new vscode.Range(new vscode.Position(0, 0), end), fixedText);
     }, { undoStopBefore: true, undoStopAfter: true });
 
+    if (connection !== socket || connection.destroyed) return;
     if (!applied) {
         reply(id, false, { error: 'VS Code отклонил исправление. Исходный документ не сохранён.' });
         return;
     }
-    const verified = document.getText().replace(/\r\n?/g, '\n') === expected;
+    const verified = normalize(document.getText()) === expected;
     reply(id, true, { matched: verified, repaired: verified, length: expected.length });
 }
 
-async function handle(message) {
+async function handle(message, connection) {
     if (!message || !Number.isSafeInteger(message.id) || typeof message.type !== 'string')
         return;
     try {
         if (message.type === 'prepare') {
             prepare(message.id, message.payload);
+        } else if (message.type === 'inspect') {
+            inspect(message.id, message.payload);
         } else if (message.type === 'complete') {
-            await complete(message.id, message.payload);
+            await complete(message.id, message.payload, connection);
         } else if (message.type === 'cancel') {
             if (activeSession && message.payload &&
                 activeSession.id === message.payload.sessionId) activeSession = null;
             reply(message.id, true);
         } else if (message.type === 'ping') {
-            reply(message.id, true, { extension: 'KeyER VS Code', version: 1 });
+            reply(message.id, true, { extension: 'KeyER VS Code', version: 2 });
         } else {
             reply(message.id, false, { error: 'Unknown request.' });
         }
@@ -195,7 +221,7 @@ function connect() {
 
     connection.on('connect', () => {
         setStatus(true);
-        send({ type: 'hello', version: 1 });
+        send({ type: 'hello', version: 2 });
     });
 
     connection.on('data', chunk => {
@@ -211,7 +237,9 @@ function connect() {
             if (!line.trim()) continue;
             try {
                 const message = JSON.parse(line);
-                pendingChain = pendingChain.then(() => handle(message)).catch(error => {
+                pendingChain = pendingChain.then(() => {
+                    if (socket === connection && !connection.destroyed) return handle(message, connection);
+                }).catch(error => {
                     output.appendLine('Protocol error: ' + (error && error.name ? error.name : 'unknown'));
                 });
             } catch (_) {
