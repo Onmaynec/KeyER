@@ -7,7 +7,7 @@ namespace KeyER;
 /// current physical line and use exact UTF-16 offsets for safe caret recovery.
 /// Complex Unicode is typed verbatim and never crossed by a deferred correction.
 /// </summary>
-public sealed partial class TypingEngine
+internal sealed partial class HumanizerPlanner
 {
     private enum TextError { Substitute, Omit, Duplicate, Transpose }
 
@@ -53,10 +53,9 @@ public sealed partial class TypingEngine
         }
     }
 
-    private async Task RunHumanTextAsync(string source, TypingProfile p, IntPtr target,
-        CancellationToken token)
+    private async Task RunHumanTextAsync(string source, TypingProfile p, CancellationToken token)
     {
-        var rng = _randomFactory();
+        var rng = _random;
         var behavior = new HumanBehaviorModel(p, rng);
         var rhythm = new HumanCadence(p, rng, behavior);
         var wordLengths = GetWordLengths(source);
@@ -64,11 +63,9 @@ public sealed partial class TypingEngine
         DeferredError? pending = null;
         var index = 0;
 
-        await WaitForHotkeyReleaseAsync(target, token);
-
         while (index < source.Length)
         {
-            await EnsureActiveAsync(target, token);
+            await CheckpointAsync(token);
             var c = source[index];
             var elementLength = UnicodeElements.LengthAt(elementLengths, index);
             var previousSource = index > 0 ? source[index - 1] : '\0';
@@ -80,22 +77,23 @@ public sealed partial class TypingEngine
             if (pending is not null && (elementLength != 1 || !IsSafeToNavigate(c) ||
                 pending.Trailing >= p.LateCorrectionMaxDistance))
             {
-                await FixAsync(pending, p, target, rng, token);
+                await FixAsync(pending, p, rng, token);
                 pending = null;
             }
 
             if (elementLength > 1)
             {
-                await ElementAsync(source.Substring(index, elementLength), target, token);
+                await ElementAsync(source.Substring(index, elementLength), token);
                 await PauseAsync(rhythm.Next(c, previousSource, index, wordLengths[index]), token);
                 index += elementLength;
             }
             else if (c == '\n')
             {
                 if (p.TextEnter == TextEnterMode.ShiftEnter)
-                    await ChordAsync(Keys.ShiftKey, Keys.Enter, target, token);
+                    await ChordAsync(Keys.ShiftKey, Keys.Enter, token);
                 else
-                    await KeyAsync(Keys.Enter, target, token);
+                    await KeyAsync(Keys.Enter, token);
+                if (!p.EnableRhythm) await PauseAsync(rhythm.Next(c, previousSource, index, 0), token);
                 index++;
             }
             else if (c == '\t')
@@ -103,9 +101,10 @@ public sealed partial class TypingEngine
                 if (p.TextTab == TextTabMode.Spaces)
                 {
                     for (var k = 0; k < p.TabSpaces; k++)
-                        await CharacterAsync(' ', target, token);
+                        await CharacterAsync(' ', token);
                 }
-                else await KeyAsync(Keys.Tab, target, token);
+                else await KeyAsync(Keys.Tab, token);
+                if (!p.EnableRhythm) await PauseAsync(rhythm.Next(c, previousSource, index, 0), token);
                 index++;
             }
             else if (pending is null && p.TypoPercent > 0 && CanTextMistype(c) &&
@@ -128,7 +127,7 @@ public sealed partial class TypingEngine
 
                 foreach (var ch in wrong)
                 {
-                    await CharacterAsync(ch, target, token);
+                    await CharacterAsync(ch, token);
                     await PauseAsync(rhythm.Next(ch, '\0', index, wordLengths[index]), token);
                 }
 
@@ -142,13 +141,13 @@ public sealed partial class TypingEngine
                 };
 
                 if (late) pending = typo;
-                else await FixAsync(typo, p, target, rng, token);
+                else await FixAsync(typo, p, rng, token);
             }
             else
             {
                 // Input is UTF-16 by design. Surrogate code units are sent in order,
                 // but a delayed correction is always fixed before crossing them.
-                await CharacterAsync(c, target, token);
+                await CharacterAsync(c, token);
                 if (pending is not null)
                 {
                     pending.Trailing++;
@@ -168,12 +167,12 @@ public sealed partial class TypingEngine
                 (pending.FollowingWords >= pending.TargetWords ||
                  pending.Trailing >= p.LateCorrectionMaxDistance))
             {
-                await FixAsync(pending, p, target, rng, token);
+                await FixAsync(pending, p, rng, token);
                 pending = null;
             }
 
             if (index % 4 == 0 || c is '\n' or '\t' || index >= source.Length)
-                ReportProgress(index, source.Length);
+                await ReportProgressAsync(index, source.Length, token);
 
             await TextPauseAsync(source, index, c, p, rng, rhythm, token);
 
@@ -187,7 +186,7 @@ public sealed partial class TypingEngine
                 var start = index - 1;
                 while (start >= 0 && UnicodeElements.LengthAt(elementLengths, start) == 1 &&
                     IsReviewableCodeUnit(source[start])) start--;
-                await ReviewPreviousAsync(index - start - 1, behavior, target, rng, token);
+                await ReviewPreviousAsync(index - start - 1, behavior, rng, token);
             }
 
             var attention = behavior.NextAttentionBreakMilliseconds();
@@ -209,17 +208,16 @@ public sealed partial class TypingEngine
             }
         }
 
-        if (pending is not null) await FixAsync(pending, p, target, rng, token);
-        ReportProgress(source.Length, source.Length);
+        if (pending is not null) await FixAsync(pending, p, rng, token);
+        await ReportProgressAsync(source.Length, source.Length, token);
     }
 
-    private async Task FixAsync(DeferredError error, TypingProfile p, IntPtr target,
-        Random rng, CancellationToken token)
+    private async Task FixAsync(DeferredError error, TypingProfile p, Random rng, CancellationToken token)
     {
         // The caret is directly after the wrong text plus Trailing safe chars.
         // Preserve the suffix and return to its end after replacing the error.
         for (var i = 0; i < error.Trailing; i++)
-            await KeyAsync(Keys.Left, target, token);
+            await KeyAsync(Keys.Left, token);
 
         if (error.WrongLength > 0)
         {
@@ -228,34 +226,35 @@ public sealed partial class TypingEngine
             {
                 // Shift+Left selects the erroneous range, typing replaces it.
                 for (var i = 0; i < error.WrongLength; i++)
-                    await ChordAsync(Keys.ShiftKey, Keys.Left, target, token);
+                    await ChordAsync(Keys.ShiftKey, Keys.Left, token);
             }
             else if (choice < p.SelectionCorrectionPercent + p.DeleteCorrectionPercent)
             {
                 // Position before the bad range; use Delete instead of Backspace.
                 for (var i = 0; i < error.WrongLength; i++)
-                    await KeyAsync(Keys.Left, target, token);
+                    await KeyAsync(Keys.Left, token);
                 for (var i = 0; i < error.WrongLength; i++)
-                    await KeyAsync(Keys.Delete, target, token);
+                    await KeyAsync(Keys.Delete, token);
             }
             else
             {
                 for (var i = 0; i < error.WrongLength; i++)
-                    await KeyAsync(Keys.Back, target, token);
+                    await KeyAsync(Keys.Back, token);
             }
         }
 
         foreach (var ch in error.Original)
-            await CharacterAsync(ch, target, token);
+            await CharacterAsync(ch, token);
 
         await PauseAsync(rng.Next(60, 170), token);
         for (var i = 0; i < error.Trailing; i++)
-            await KeyAsync(Keys.Right, target, token);
+            await KeyAsync(Keys.Right, token);
     }
 
     private async Task TextPauseAsync(string source, int index, char last,
         TypingProfile p, Random rng, HumanCadence rhythm, CancellationToken token)
     {
+        if (!p.EnableContextPauses) return;
         // Pauses are additional to gradual per-character cadence.
         if (last is '.' or '!' or '?' &&
             (index >= source.Length || char.IsWhiteSpace(source[index])))

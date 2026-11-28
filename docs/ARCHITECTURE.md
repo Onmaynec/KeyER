@@ -1,10 +1,10 @@
-# KeyER — устройство приложения (1.2.1)
+# KeyER — устройство приложения (1.3.0)
 
 ## Технологии
 
 - Windows 10/11, C#, .NET 8, WinForms PerMonitorV2.
 - Win32 RegisterHotKey, SendInput и GetGUIThreadInfo.
-- JSON-профили в %LOCALAPPDATA%\KeyER\settings.json (схема 4).
+- JSON-профили в %LOCALAPPDATA%\KeyER\settings.json (схема 5).
 - Локальный именованный канал для VS Code; DTE для Visual Studio.
 - Нет обязательного сетевого сервиса, сбора пользовательских нажатий или облачного API.
 
@@ -17,7 +17,8 @@
 | Устройство ввода | TypingEngine, ITypingDevice, WindowsTypingDevice, Native, TargetCompatibility |
 | Text | HumanTextEngine, HumanReview, UnicodeElements |
 | Code | CodeAnalyzer, CodeTypingEngine |
-| Humanizer | HumanMotorModel, HumanBehaviorModel |
+| Humanizer | TypingPlan, HumanizerPlanner, HumanMotorModel, HumanBehaviorModel, KeyboardLayouts |
+| Симуляция | PlanSimulator, MainForm.PlanPreview |
 | Интеграции | IdeBridgeServer, VisualStudioDteSession, extensions/vscode |
 | Сохранность | Model/SettingsStore, AtomicDocumentWriter, SingleInstanceGuard, HotkeyRegistrationCoordinator |
 | Диагностика | DiagnosticLog, TypingSessionReport, BetaSupportReport |
@@ -39,7 +40,12 @@ Idle → Countdown/Preflight → Typing ↔ Paused → Verifying → Idle.
 
 ## Планирование и Unicode
 
-Text и Code используют общую моторную модель и модель поведения.
+Text и Code используют общий план типизированных действий, моторную модель
+и модель поведения. План хранит снимок настроек и исходника, вычисляется
+потоково и не обращается к Windows. TypingEngine исполняет действия
+с прежними защитами; PlanSimulator использует тот же поток в виртуальном
+буфере и рассчитывает длительность. Формат и seed описаны в
+[Humanizer 4.0](HUMANIZER_4.md).
 Text выполняет локальные поправки в безопасных сегментах.
 Code строит лексический план, не меняющий исходник, и использует
 контекстные задержки. Строки со сложными графемами выводятся без
@@ -50,7 +56,7 @@ Code строит лексический план, не меняющий исх�
 ## Интеграции IDE
 
 Проверяемый Code — опциональный режим, только для пустого документа.
-VS Code Extension 1.2.1 работает с каналом KeyER.IdeBridge.v2,
+VS Code Extension 1.2.1 и 1.3.0 работают с каналом KeyER.IdeBridge.v2,
 ограниченным текущим пользователем Windows. Подготовка и сверка
 используют sessionId; inspect не меняет документ, complete проверяет
 версию документа перед разрешённой правкой. DTE проверяет идентичность

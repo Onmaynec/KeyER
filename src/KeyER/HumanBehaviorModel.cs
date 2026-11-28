@@ -22,6 +22,7 @@ internal sealed class HumanBehaviorModel
 
     public double NextSpeedFactor()
     {
+        if (!_profile.EnableAttention) return 1;
         // Focus does not switch abruptly: the rhythm is eased toward each new window.
         _focusCurrent += (_focusTarget - _focusCurrent) * 0.10;
         _fatigue = Math.Min(1, _fatigue + 1.0 / 2500.0);
@@ -31,7 +32,7 @@ internal sealed class HumanBehaviorModel
 
     public int NextAttentionBreakMilliseconds()
     {
-        if (_windowLeft > 0) return 0;
+        if (!_profile.EnableAttention || _windowLeft > 0) return 0;
         NextWindow();
         if (_random.Next(100) >= _profile.AttentionBreakPercent) return 0;
         _fatigue = Math.Max(0, _fatigue - _profile.FocusRecoveryPercent / 100.0);
@@ -41,13 +42,13 @@ internal sealed class HumanBehaviorModel
 
     public int NextThinkingPauseMilliseconds()
     {
-        return _random.Next(100) < _profile.ThinkingPausePercent
+        return _profile.EnableAttention && _random.Next(100) < _profile.ThinkingPausePercent
             ? _random.Next(_profile.ThinkingPauseMinMilliseconds,
                 _profile.ThinkingPauseMaxMilliseconds + 1)
             : 0;
     }
 
-    public bool ShouldReview() => _random.Next(100) < _profile.LookbackPercent;
+    public bool ShouldReview() => _profile.EnableReviews && _random.Next(100) < _profile.LookbackPercent;
 
     public int NextLookbackLength(int available) =>
         available <= 0 ? 0 : _random.Next(1, Math.Min(available, _profile.LookbackMaxCharacters) + 1);

@@ -505,7 +505,7 @@ public sealed class SettingsForm : Form
             "Hotkeys" => ("Горячие клавиши", "Действия KeyER всегда под рукой."),
             "Appearance" => ("Оформление", "Цвета, плотность, шрифт и рабочее пространство."),
             "Diagnostics" => ("Диагностика", "Бета-отчёт для поиска ошибок. Данные остаются у вас."),
-            _ => ("Поведение", "Humanizer 3.0: моторика рук, ритм, внимание и ошибки.")
+            _ => ("Поведение", "Humanizer 4.0: моторика рук, ритм, внимание и ошибки.")
         };
         FilterProfileFields();
     }
@@ -623,7 +623,7 @@ public sealed class SettingsForm : Form
 
         var p = _selected;
         var styleRow = table.RowCount++;
-        table.Controls.Add(Theme.Label("Humanizer 3.0 — стиль набора", 9.1F, true), 0, styleRow);
+        table.Controls.Add(Theme.Label("Humanizer 4.0 — стиль набора", 9.1F, true), 0, styleRow);
         var stylePicker = new ComboBox { Width = 190 };
         Theme.StyleCombo(stylePicker);
         stylePicker.Items.AddRange(Enum.GetNames<HumanStyle>());
@@ -646,6 +646,29 @@ public sealed class SettingsForm : Form
         styleNote.Margin = new Padding(4, 8, 4, 12);
         table.Controls.Add(styleNote, 0, styleNoteRow);
         table.SetColumnSpan(styleNote, 2);
+
+        void ToggleModule(string label, bool value, Action<bool> change)
+        {
+            var row = table.RowCount++;
+            var check = new CheckBox
+            {
+                Text = label, AutoSize = true, Checked = value,
+                ForeColor = Theme.Foreground, BackColor = Theme.Surface,
+                Margin = new Padding(4, 8, 4, 4)
+            };
+            check.CheckedChanged += (_, _) => change(check.Checked);
+            table.Controls.Add(check, 0, row);
+            table.SetColumnSpan(check, 2);
+        }
+
+        ToggleModule("Моторика и изменение ритма", p.EnableRhythm, v => p.EnableRhythm = v);
+        ToggleModule("Концентрация и усталость", p.EnableAttention, v => p.EnableAttention = v);
+        ToggleModule("Контекстные паузы и перерывы", p.EnableContextPauses, v => p.EnableContextPauses = v);
+        ToggleModule("Опечатки и их исправление", p.EnableCorrections, v => p.EnableCorrections = v);
+        ToggleModule("Просмотр и повторный ввод фрагментов", p.EnableReviews, v => p.EnableReviews = v);
+        ToggleModule("Фиксированный seed для повторения плана", p.UseFixedSeed, v => p.UseFixedSeed = v);
+        Number(table, "Seed (целое число)", int.MinValue, int.MaxValue, 1,
+            p.FixedSeed, v => p.FixedSeed = (int)v);
 
         Number(table, "Humanizer: интенсивность моторики (%)", 0, 100, 5,
             p.HumanizerStrength, v => p.HumanizerStrength = (int)v);

@@ -134,7 +134,7 @@ public sealed partial class MainForm : Form
         };
         var wordmark = Theme.Label("KeyER", 20F, true);
         wordmark.Left = 55; wordmark.Top = 1;
-        var version = Theme.Label("STUDIO  /  v1.2.1", 8F, true);
+        var version = Theme.Label("STUDIO  /  v1.3.0", 8F, true);
         version.Left = 57; version.Top = 35;
         version.ForeColor = Theme.Accent; version.Tag = "accent";
         var brandCaption = Theme.Label("ВАШЕ РАБОЧЕЕ ПРОСТРАНСТВО", 8F, true);
@@ -732,6 +732,13 @@ public sealed partial class MainForm : Form
         statusRow.Controls.Add(_status);
         statusRow.Controls.Add(_progressPercent);
         statusRow.Controls.Add(_sessionReportButton);
+        _planPreviewButton = new StudioButton
+        {
+            Text = "План", Width = 84, Height = 27,
+            Dock = DockStyle.Right, Tone = ButtonTone.Outline, CornerRadius = 8, Margin = Padding.Empty
+        };
+        _planPreviewButton.Click += (_, _) => ShowPlanPreview();
+        statusRow.Controls.Add(_planPreviewButton);
         bottomLayout.Controls.Add(statusRow, 0, 0);
 
         _progress = new StudioProgress { Dock = DockStyle.Fill, Value = 0 };
@@ -1297,6 +1304,7 @@ public sealed partial class MainForm : Form
         _start.Enabled = !busy && _editor.TextLength > 0;
         _diagnostics.Enabled = !busy;
         _sessionReportButton.Enabled = _lastSessionReport is not null && !busy;
+        _planPreviewButton.Enabled = !busy && _editor.TextLength > 0;
         _pause.Enabled = (phase is SessionPhase.Typing or SessionPhase.Paused) && _engine.IsRunning;
         _stop.Enabled = busy && phase != SessionPhase.Stopping;
         _pause.Text = phase == SessionPhase.Paused ? "▶ Продолжить" : "Ⅱ Пауза";
@@ -1415,7 +1423,7 @@ public sealed partial class MainForm : Form
 
     private async Task StartWithCountdownAsync()
     {
-        if (_closing || _closeRequested || _editor.TextLength == 0) return;
+        if (_previewOpen || _closing || _closeRequested || _editor.TextLength == 0) return;
         var lease = _sessions.TryBegin(SessionPhase.Countdown);
         if (lease is null) return;
         UpdateButtons();
@@ -1438,7 +1446,7 @@ public sealed partial class MainForm : Form
     private async Task StartNowAsync(IntPtr target, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (_closing || _closeRequested || _editor.TextLength == 0) return;
+        if (_previewOpen || _closing || _closeRequested || _editor.TextLength == 0) return;
         var lease = _sessions.TryBegin(SessionPhase.Preflight, cancellationToken);
         if (lease is null) return;
         UpdateButtons();

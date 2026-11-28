@@ -73,6 +73,15 @@ public sealed class TypingProfile
     public int RhythmMemoryPercent { get; set; } = 72;
     public int MicroHesitationPercent { get; set; } = 10;
 
+    // Humanizer 4.0: independently switchable planning subsystems.
+    public bool EnableRhythm { get; set; } = true;
+    public bool EnableAttention { get; set; } = true;
+    public bool EnableContextPauses { get; set; } = true;
+    public bool EnableCorrections { get; set; } = true;
+    public bool EnableReviews { get; set; } = true;
+    public bool UseFixedSeed { get; set; }
+    public int FixedSeed { get; set; } = 42;
+
     // Code Intelligence v0.3: separate syntax-aware timing and review.
     public int CodeLinePauseMilliseconds { get; set; } = 90;
     public int CodeFunctionPauseMilliseconds { get; set; } = 520;
@@ -243,8 +252,27 @@ public sealed class AppSettings
         MakeStylePreset("Casual", HumanStyle.Casual),
         MakeStylePreset("Developer", HumanStyle.Developer),
         MakeStylePreset("Professional", HumanStyle.Professional),
-        NaturalPreset()
+        NaturalPreset(),
+        UniformPreset(),
+        AccuratePreset()
     ];
+
+    public static TypingProfile UniformPreset() => new()
+    {
+        Name = "Равномерный", EnableRhythm = false, EnableAttention = false,
+        EnableContextPauses = false, EnableCorrections = false, EnableReviews = false,
+        TypoPercent = 0
+    };
+
+    public static TypingProfile AccuratePreset()
+    {
+        var p = NaturalPreset();
+        p.Name = "Точный (без опечаток)";
+        p.EnableCorrections = false;
+        p.EnableReviews = false;
+        p.TypoPercent = 0;
+        return p;
+    }
 
     public static TypingProfile NaturalPreset()
     {
@@ -313,6 +341,14 @@ public sealed class AppSettings
                 StringComparison.OrdinalIgnoreCase)))
                 Profiles.Add(NaturalPreset());
             SettingsSchemaVersion = 4;
+        }
+        if (SettingsSchemaVersion < 5)
+        {
+            foreach (var template in new[] { UniformPreset(), AccuratePreset() })
+                if (Profiles.All(p => !string.Equals(p.Name, template.Name,
+                    StringComparison.OrdinalIgnoreCase)))
+                    Profiles.Add(template);
+            SettingsSchemaVersion = 5;
         }
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var profile in Profiles)

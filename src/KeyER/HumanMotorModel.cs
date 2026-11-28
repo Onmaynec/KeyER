@@ -69,6 +69,9 @@ internal sealed class HumanMotorModel
     public int NextDelay(char current, char previous, int wordLength,
         double contextFactor = 1.0, double focusFactor = 1.0)
     {
+        if (!_p.EnableRhythm)
+            return Math.Clamp((int)Math.Round(60000.0 / _p.CharactersPerMinute *
+                Math.Clamp(focusFactor, 0.5, 2.5)), 12, 3500);
         var strength = _p.HumanizerStrength / 100.0;
         if (--_burstRemaining <= 0)
         {
@@ -133,7 +136,7 @@ internal sealed class HumanMotorModel
     public int NextHesitation(char current, char previous, bool isCode)
     {
         var strength = _p.HumanizerStrength / 100.0;
-        if (strength == 0 || _p.MicroHesitationPercent == 0) return 0;
+        if (!_p.EnableRhythm || strength == 0 || _p.MicroHesitationPercent == 0) return 0;
 
         var complexity = 0.0;
         if (char.IsDigit(current) && !char.IsDigit(previous)) complexity += 1.2;
@@ -171,13 +174,13 @@ internal sealed class HumanMotorModel
         decimal basePercent)
     {
         if (basePercent <= 0) return false;
-        var strength = _p.HumanizerStrength / 100.0;
+        var strength = _p.EnableRhythm ? _p.HumanizerStrength / 100.0 : 0;
         var difficulty = TransitionFactor(previous, current, _p.KeyTravelInfluence);
         var complexity = 1.0 + (difficulty - 1) * 1.3 * strength;
         if (char.IsUpper(current) && !char.IsUpper(previous))
             complexity += 0.18 * strength;
         if (wordLength >= 9) complexity += 0.16 * strength;
-        if (_burst) complexity += 0.11 * strength;
+        if (_p.EnableRhythm && _burst) complexity += 0.11 * strength;
         if (char.IsLetter(current) && char.IsLetter(previous) &&
             FamiliarPairs.Contains(string.Concat(previous, current)))
             complexity -= 0.18 * strength;
@@ -268,9 +271,12 @@ internal sealed class HumanMotorModel
             }
         }
 
-        AddLayout(["qwertyuiop", "asdfghjkl", "zxcvbnm"], 1);
-        AddLayout(["йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю"], 2);
-        result['ё'] = new KeySite(-1.0, 0.0, 0, 0, 2);
+        foreach (var layout in KeyboardLayouts.All)
+        {
+            AddLayout(layout.Rows, layout.Id);
+            foreach (var (letter, site) in layout.ExtraKeys)
+                result[letter] = site;
+        }
         return result;
     }
 }

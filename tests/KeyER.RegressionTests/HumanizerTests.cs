@@ -142,8 +142,8 @@ internal static partial class Program
             """;
         var config = JsonSerializer.Deserialize<AppSettings>(legacyJson)!;
         config.Validate();
-        Assert(config.SettingsSchemaVersion == 4,
-            "Schema v3 profiles should migrate once to v4.");
+        Assert(config.SettingsSchemaVersion == 5,
+            "Schema v3 profiles should migrate once to v5.");
         Assert(config.SelectedProfile == "Legacy human" &&
                config.GetProfile().CharactersPerMinute == 317 &&
                config.GetProfile().LookbackPercent == 9,
@@ -237,7 +237,7 @@ internal static partial class Program
                 CharactersPerMinute = 777, Style = HumanStyle.Custom }]
         };
         settings.Validate();
-        Assert(settings.SettingsSchemaVersion == 4, "Schema version");
+        Assert(settings.SettingsSchemaVersion == 5, "Schema version");
         Assert(settings.SelectedProfile == "My custom" &&
                settings.GetProfile().CharactersPerMinute == 777, "Custom profile retained");
         Assert(Enum.GetNames<HumanStyle>().Skip(1).All(n =>

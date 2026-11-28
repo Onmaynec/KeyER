@@ -1,6 +1,6 @@
 namespace KeyER;
 
-public sealed partial class TypingEngine
+internal sealed partial class HumanizerPlanner
 {
     // Safe BMP subset: one Left/Right event is one document character here.
     // Excludes grapheme clusters, surrogate pairs and punctuation with
@@ -11,7 +11,7 @@ public sealed partial class TypingEngine
             'ё' or 'Ё' or '_';
 
     private async Task ReviewPreviousAsync(int available, HumanBehaviorModel behavior,
-        IntPtr target, Random random, CancellationToken token)
+        Random random, CancellationToken token)
     {
         var count = behavior.NextLookbackLength(available);
         if (count == 0) return;
@@ -20,13 +20,13 @@ public sealed partial class TypingEngine
         // End, Ctrl+Arrow, which have editor-dependent word-boundary behavior.
         for (var i = 0; i < count; i++)
         {
-            await KeyAsync(Keys.Left, target, token);
+            await KeyAsync(Keys.Left, token);
             await PauseAsync(random.Next(24, 62), token);
         }
         await PauseAsync(random.Next(100, 300), token);
         for (var i = 0; i < count; i++)
         {
-            await KeyAsync(Keys.Right, target, token);
+            await KeyAsync(Keys.Right, token);
             await PauseAsync(random.Next(24, 62), token);
         }
     }

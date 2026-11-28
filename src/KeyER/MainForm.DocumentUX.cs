@@ -218,7 +218,7 @@ public sealed partial class MainForm
             : "Редактор не изменяет файл на диске без явного сохранения.");
 
         var profile = _settings.GetProfile();
-        _profileDetails.Text = $"{profile.CharactersPerMinute} сим/мин  ·  {profile.TypoPercent:0.#}% ошибок";
+        _profileDetails.Text = $"{profile.CharactersPerMinute} сим/мин  ·  {(profile.EnableCorrections ? profile.TypoPercent : 0):0.#}% ошибок";
 
         var ready = _editor.TextLength > 0;
         _readyStep.Text = ready ? "✓  1. Исходный текст готов" : "○  1. Добавьте исходный текст";
@@ -227,14 +227,11 @@ public sealed partial class MainForm
 
         if (_estimateLabel is not null)
         {
-            var seconds = ready && profile.CharactersPerMinute > 0
-                ? (int)Math.Ceiling(60.0 * _editor.TextLength / profile.CharactersPerMinute)
-                : 0;
             _estimateLabel.Text = ready
-                ? $"Базовое время: ≈ {FormatDuration(seconds)}"
+                ? "Время: см. «План»"
                 : "Добавьте исходник, чтобы начать";
             _tips.SetToolTip(_estimateLabel,
-                "Приблизительное время без случайных пауз, задержек и исправлений.");
+                "Длительность рассчитывается по фактическим действиям Humanizer в локальном предпросмотре.");
         }
     }
 

@@ -212,106 +212,30 @@ public sealed partial class TypingEngine
     private async Task RunAsync(string source, TypingMode mode, TypingProfile profile,
         IntPtr target, string? fileName, string? selectedLanguage, CancellationToken token)
     {
-        source = source.Replace("\r\n", "\n").Replace('\r', '\n');
-        if (mode == TypingMode.Text)
-        {
-            await RunHumanTextAsync(source, profile, target, token);
-            return;
-        }
-
-        var language = CodeAnalyzer.Language.Auto;
-        if (!string.IsNullOrWhiteSpace(selectedLanguage))
-            Enum.TryParse(selectedLanguage, ignoreCase: true, out language);
-        await RunCodeAsync(source, profile, target, fileName, language, token);
+        var random = profile.UseFixedSeed ? new Random(profile.FixedSeed) : _randomFactory();
+        var plan = new TypingPlan(source, mode, profile, fileName, selectedLanguage);
+        await WaitForHotkeyReleaseAsync(target, token);
+        await plan.StreamAsync(random, (action, ct) => ExecuteActionAsync(action, target, ct), token);
     }
 
-    private async Task<int> MistypeAndCorrectAsync(string line, int index, int done,
-        TypingProfile profile, TypingMode mode, IntPtr target, Random random, bool burst,
-        CancellationToken token, HumanMotorModel motor)
+    // Only this executor has access to the bound target and the physical device.
+    private Task ExecuteActionAsync(PlanAction action, IntPtr target, CancellationToken token)
     {
-        // All error types stay inside one uninterrupted word.
-        var kind = motor.NextErrorKind(); // 0 replace, 1 omit, 2 double, 3 transpose
-        if (kind == 3 && (index + 1 >= line.Length || !CanMistype(line[index + 1])))
-            kind = 0;
-
-        var consumed = kind == 3 ? 2 : 1;
-        var maxLag = Math.Min(profile.CorrectionLagCharacters, line.Length - index - consumed);
-        var available = 0;
-        while (available < maxLag && CanMistype(line[index + consumed + available]))
-            available++;
-        var lag = available > 0 && random.Next(100) < profile.LateCorrectionPercent
-            ? random.Next(1, available + 1) : 0;
-
-        switch (kind)
+        token.ThrowIfCancellationRequested();
+        switch (action.Kind)
         {
-            case 0:
-                await CharacterAsync(WrongLetter(line[index], random), target, token);
-                break;
-            case 1:
-                break; // omitted original character
-            case 2:
-                await CharacterAsync(line[index], target, token);
-                await DelayAsync(line[index], done, profile, mode, random, burst, token, motor);
-                await CharacterAsync(line[index], target, token);
-                break;
-            case 3:
-                await CharacterAsync(line[index + 1], target, token);
-                await DelayAsync(line[index + 1], done, profile, mode, random, burst, token, motor);
-                await CharacterAsync(line[index], target, token);
-                break;
+            case PlanActionKind.Character: return CharacterAsync(action.Character, target, token);
+            case PlanActionKind.Element: return ElementAsync(action.Element!, target, token);
+            case PlanActionKind.Key: return KeyAsync(action.Key, target, token);
+            case PlanActionKind.Chord: return ChordAsync(action.Modifier, action.Key, target, token);
+            case PlanActionKind.Delay: return _wait(action.Milliseconds, token);
+            case PlanActionKind.Checkpoint: return EnsureActiveAsync(target, token);
+            case PlanActionKind.Progress:
+                ReportProgress(action.Completed, action.Total);
+                return Task.CompletedTask;
+            default: throw new InvalidOperationException("Unknown plan action.");
         }
-
-        await DelayAsync(line[index], done, profile, mode, random, burst, token, motor);
-
-        for (var j = 0; j < lag; j++)
-        {
-            var c = line[index + consumed + j];
-            await CharacterAsync(c, target, token);
-            await DelayAsync(c, done + consumed + j, profile, mode, random, burst, token, motor);
-        }
-
-        // Move from end of typed lag to the damaged segment, repair, and return.
-        for (var j = 0; j < lag; j++)
-        {
-            await KeyAsync(Keys.Left, target, token);
-            await PauseAsync(random.Next(35, 100), token);
-        }
-
-        switch (kind)
-        {
-            case 0:
-                await KeyAsync(Keys.Back, target, token);
-                await CharacterAsync(line[index], target, token);
-                break;
-            case 1:
-                await CharacterAsync(line[index], target, token);
-                break;
-            case 2:
-                await KeyAsync(Keys.Back, target, token);
-                break;
-            case 3:
-                await KeyAsync(Keys.Back, target, token);
-                await KeyAsync(Keys.Back, target, token);
-                await CharacterAsync(line[index], target, token);
-                await CharacterAsync(line[index + 1], target, token);
-                break;
-        }
-
-        await PauseAsync(random.Next(60, 160), token);
-        for (var j = 0; j < lag; j++)
-        {
-            await KeyAsync(Keys.Right, target, token);
-            await PauseAsync(random.Next(35, 100), token);
-        }
-
-        return consumed + lag;
     }
-
-    private static bool CanMistype(char c) =>
-        c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= 'а' and <= 'я' or >= 'А' and <= 'Я';
-
-    private static char WrongLetter(char source, Random random) =>
-        HumanMotorModel.NearbyLetter(source, random);
 
     private Task CharacterAsync(char character, IntPtr target, CancellationToken token) =>
         SendCheckedAsync(target, token, () =>
@@ -378,29 +302,5 @@ public sealed partial class TypingEngine
         _modifiersReleased = true;
     }
 
-    private Task PauseAsync(int milliseconds, CancellationToken token) =>
-        _wait(milliseconds, token);
-
-    private async Task DelayAsync(char c, int index, TypingProfile profile,
-        TypingMode mode, Random random, bool burst, CancellationToken token,
-        HumanMotorModel motor)
-    {
-        // Corrections are short, deliberate bursts with the same session
-        // motor characteristics as ordinary source characters.
-        var delay = motor.NextDelay(c, '\0', wordLength: 0,
-            contextFactor: burst ? 0.82 : 1.12);
-        await PauseAsync(delay, token);
-
-        if (random.NextDouble() * 100 < (double)profile.LongPausePercent)
-        {
-            var ms = random.Next(profile.PauseMinMilliseconds,
-                profile.PauseMaxMilliseconds + 1);
-            if (ms > 0)
-            {
-                await PauseAsync(ms, token);
-                motor.OnRest(ms);
-            }
-        }
-    }
 
 }

@@ -4,40 +4,41 @@ namespace KeyER;
 /// Code-mode typing based on a lossless lexical plan. The engine never changes
 /// code syntax or relies on unobserved IDE completion behavior.
 /// </summary>
-public sealed partial class TypingEngine
+internal sealed partial class HumanizerPlanner
 {
-    private async Task RunCodeAsync(string source, TypingProfile profile, IntPtr target,
-        string? filename, CodeAnalyzer.Language language, CancellationToken token)
+    private async Task RunCodeAsync(string source, TypingProfile profile, string? filename, CodeAnalyzer.Language language, CancellationToken token)
     {
         var plan = CodeAnalyzer.Analyze(source, filename, language);
-        var random = _randomFactory();
+        var random = _random;
         var behavior = new HumanBehaviorModel(profile, random);
         var motor = new HumanMotorModel(profile, random);
         var done = 0;
         var previousSource = '\0';
 
-        await WaitForHotkeyReleaseAsync(target, token);
-
         foreach (var line in plan.Lines)
         {
-            await EnsureActiveAsync(target, token);
+            await CheckpointAsync(token);
 
             if (line.Number > 1)
             {
-                await KeyAsync(Keys.Enter, target, token);
+                await KeyAsync(Keys.Enter, token);
                 done++;
                 previousSource = '\n';
-                ReportProgress(done, source.Length);
+                await ReportProgressAsync(done, source.Length, token);
 
                 // The editor controls auto-indent. No automatic "smart" deletion
                 // is possible without reading its current state (future v0.4).
                 if (profile.ClearAutoIndent && line.Text.Length > 0)
                 {
-                    await KeyAsync(Keys.Home, target, token);
-                    await KeyAsync(Keys.Home, target, token);
-                    await ChordAsync(Keys.ShiftKey, Keys.End, target, token);
+                    await KeyAsync(Keys.Home, token);
+                    await KeyAsync(Keys.Home, token);
+                    await ChordAsync(Keys.ShiftKey, Keys.End, token);
                 }
-                await PauseAsync(Math.Clamp(profile.CodeLinePauseMilliseconds, 0, 10000), token);
+                if (profile.EnableContextPauses)
+                    await PauseAsync(Math.Clamp(profile.CodeLinePauseMilliseconds, 0, 10000), token);
+                if (!profile.EnableRhythm)
+                    await PauseAsync(motor.NextDelay('\n', previousSource, 0,
+                        focusFactor: behavior.NextSpeedFactor()), token);
             }
 
             await LinePauseAsync(line, profile, random, token);
@@ -62,11 +63,11 @@ public sealed partial class TypingEngine
                     var length = compound[i];
                     var c = line.Text[i];
                     if (length > 1)
-                        await ElementAsync(line.Text.Substring(i, length), target, token);
-                    else await CharacterAsync(c, target, token);
+                        await ElementAsync(line.Text.Substring(i, length), token);
+                    else await CharacterAsync(c, token);
                     i += length;
                     done += length;
-                    ReportProgress(done, source.Length);
+                    await ReportProgressAsync(done, source.Length, token);
                     await PauseAsync(motor.NextDelay(c, previousSource, 0,
                         focusFactor: behavior.NextSpeedFactor()), token);
                     previousSource = c;
@@ -79,7 +80,7 @@ public sealed partial class TypingEngine
                 var index = 0;
                 while (index < part.Text.Length)
                 {
-                    await EnsureActiveAsync(target, token);
+                    await CheckpointAsync(token);
                     var c = part.Text[index];
                     var hesitation = motor.NextHesitation(c, previousSource, isCode: true);
                     if (hesitation > 0)
@@ -95,13 +96,13 @@ public sealed partial class TypingEngine
                         // Pass token-local text: delayed corrections cannot escape
                         // into another token or cross punctuation.
                         var used = await MistypeAndCorrectAsync(part.Text, index, done,
-                            profile, TypingMode.Code, target, random, false, token, motor);
+                            profile, TypingMode.Code, random, false, token, motor);
                         index += used;
                         done += used;
                     }
                     else
                     {
-                        await CharacterAsync(c, target, token);
+                        await CharacterAsync(c, token);
                         index++;
                         done++;
                     }
@@ -125,7 +126,7 @@ public sealed partial class TypingEngine
                     previousSource = effectiveChar;
 
                     if (done % 4 == 0 || index == part.Text.Length)
-                        ReportProgress(done, source.Length);
+                        await ReportProgressAsync(done, source.Length, token);
                 }
 
                 // Reversible, meaningful caret action on identifiers: select the
@@ -137,19 +138,19 @@ public sealed partial class TypingEngine
                 {
                     var count = random.Next(1, Math.Min(3, part.Text.Length) + 1);
                     for (var k = 0; k < count; k++)
-                        await ChordAsync(Keys.ShiftKey, Keys.Left, target, token);
+                        await ChordAsync(Keys.ShiftKey, Keys.Left, token);
                     foreach (var ch in part.Text[^count..])
-                        await CharacterAsync(ch, target, token);
+                        await CharacterAsync(ch, token);
                 }
 
-                if (part.Kind == CodeAnalyzer.TokenKind.Punctuation &&
+                if (profile.EnableContextPauses && part.Kind == CodeAnalyzer.TokenKind.Punctuation &&
                     part.Text.IndexOfAny([';', '{', '}', ':']) >= 0)
                 {
                     var pause = profile.CodeSyntaxPauseMilliseconds +
                                 random.Next(0, 90);
                     await PauseAsync(pause, token);
                 }
-                else if (part.Kind == CodeAnalyzer.TokenKind.Comment &&
+                else if (profile.EnableContextPauses && part.Kind == CodeAnalyzer.TokenKind.Comment &&
                          part.Text.Length >= 12)
                 {
                     await PauseAsync(Math.Min(300, profile.CodeSyntaxPauseMilliseconds), token);
@@ -168,7 +169,7 @@ public sealed partial class TypingEngine
                 if (part.Kind == CodeAnalyzer.TokenKind.Identifier &&
                     part.Text.Length >= 3 && part.Text.All(IsReviewableCodeUnit) &&
                     behavior.ShouldReview())
-                    await ReviewPreviousAsync(part.Text.Length, behavior, target, random, token);
+                    await ReviewPreviousAsync(part.Text.Length, behavior, random, token);
 
                 var attention = behavior.NextAttentionBreakMilliseconds();
                 if (attention > 0)
@@ -179,12 +180,13 @@ public sealed partial class TypingEngine
             }
         }
 
-        ReportProgress(source.Length, source.Length);
+        await ReportProgressAsync(source.Length, source.Length, token);
     }
 
     private Task LinePauseAsync(CodeAnalyzer.Line line, TypingProfile profile,
         Random random, CancellationToken token)
     {
+        if (!profile.EnableContextPauses) return Task.CompletedTask;
         var basePause = line.Kind switch
         {
             CodeAnalyzer.LineKind.Type or CodeAnalyzer.LineKind.Function =>

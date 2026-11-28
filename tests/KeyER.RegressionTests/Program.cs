@@ -61,7 +61,7 @@ internal static partial class Program
             await Check("Humanizer 1.1: deterministic motor timing and bounded ranges", HumanizerTiming);
             await Check("Humanizer 1.1: bilingual keyboard adjacency and weighted mistakes", HumanizerKeyboard);
             await Check("Humanizer 1.1: controlled pauses, errors and parameter boundaries", HumanizerContexts);
-            await Check("Humanizer 1.1: schema v4 and natural profile without custom data loss", HumanizerMigration);
+            await Check("Humanizer 1.1: schema migration and natural profile without custom data loss", HumanizerMigration);
             await Check("Humanizer 1.1: precise seeded Text/Code output across profiles", HumanizerEndToEnd);
             await Check("Stability 1.2.1: session lifecycle blocks outdated transitions", SessionLifecycleRegression);
             await Check("Stability 1.2.1: externally cancelled engine and duplicate start", EngineCancellationRegression);
@@ -72,6 +72,9 @@ internal static partial class Program
             await Check("Stability 1.2.1: 100–200% DPI and multi-monitor geometry", WindowGeometryRegression);
             await Check("Stability 1.2.1: large documents and revision-based statistics", EditorStatisticsRegression);
             await Check("Stability 1.2.1: native editor large source and resize", EditorLargeDocumentUiRegression);
+            await Check("Humanizer 4.0: 1024 exact and reproducible plan scenarios", HumanizerPlanScenarios);
+            await Check("Humanizer 4.0: independent modules, uniform intervals and cancellation", HumanizerPlanModules);
+            await Check("Humanizer 4.0: migration to schema 5", HumanizerPlanMigration);
             Console.WriteLine($"PASS: {_passed} regression checks");
             return 0;
         }

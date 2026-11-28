@@ -105,7 +105,7 @@ internal static partial class Program
             ]
         };
         old.Validate();
-        Assert(old.SettingsSchemaVersion == 4,
+        Assert(old.SettingsSchemaVersion == 5,
             "All older settings schemas must be migrated to current format.");
         Assert(old.SelectedProfile == "My custom style",
             "Selected custom profile must be preserved.");
