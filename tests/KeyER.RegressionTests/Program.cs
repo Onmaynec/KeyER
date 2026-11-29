@@ -78,6 +78,10 @@ internal static partial class Program
             await Check("Code 2.0: protected literal families, depth and token classification", CodeIntelligenceLiterals);
             await Check("Code 2.0: 1200 lossless lexical fuzz scenarios and protected input", CodeIntelligenceFuzz);
             await Check("IDE v3: range opt-in and isolated pipe", IdeRangeOptIn);
+            await Check("Editor Pro: whole word, regex, bounded replacement and Unicode", EditorProSearch);
+            await Check("Editor Pro: BOM, EOL, empty save and external file conflicts", EditorProFileSafety);
+            await Check("Editor Pro: native editor tabs, zoom, dirty close and session lock", EditorProTabs);
+            await Check("Editor Pro: large uncolored buffers skip formatting", EditorProLargeSyntax);
             Console.WriteLine($"PASS: {_passed} regression checks");
             return 0;
         }

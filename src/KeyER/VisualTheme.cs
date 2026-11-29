@@ -370,15 +370,18 @@ internal sealed class EditorGutter : Control
         var editor = Editor;
         var visibleStart = Math.Max(0, editor.GetLineFromCharIndex(editor.GetCharIndexFromPosition(new Point(0, 0))));
         var activeLine = editor.GetLineFromCharIndex(editor.SelectionStart);
-        var lines = editor.Lines.Length;
+        // The old Lines property copied and split the entire text on each paint.
+        // Query the RichEdit line index for EOF instead; draw visible lines only.
+        var lines = editor.GetLineFromCharIndex(editor.TextLength) + 1;
+        var rowHeight = Math.Max(1, (int)Math.Ceiling(editor.Font.Height * editor.ZoomFactor));
         for (var i = visibleStart; i < lines && i < visibleStart + 250; i++)
         {
             var charPos = editor.GetFirstCharIndexFromLine(i);
             if (charPos < 0) continue;
             var location = editor.GetPositionFromCharIndex(charPos);
-            if (location.Y > Height + editor.Font.Height) break;
-            if (location.Y < -editor.Font.Height) continue;
-            var bounds = new Rectangle(0, location.Y + 1, Width - 13, editor.Font.Height + 5);
+            if (location.Y > Height + rowHeight) break;
+            if (location.Y < -rowHeight) continue;
+            var bounds = new Rectangle(0, location.Y + 1, Width - 13, rowHeight + 5);
             TextRenderer.DrawText(e.Graphics, (i + 1).ToString(), Font, bounds,
                 i == activeLine ? Theme.Accent : Theme.Muted,
                 TextFormatFlags.Right | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);

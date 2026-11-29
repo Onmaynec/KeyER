@@ -22,11 +22,14 @@ internal sealed class SyntaxPainter : IDisposable
     private readonly System.Windows.Forms.Timer _timer;
     private bool _disposed;
     private bool _painting;
-    private string? _paintedText;
+    private long _revision;
+    private long _paintedRevision = -1;
+    private long _pendingRevision = -1;
+    private bool _hasFormatting;
+    internal int FormattingPasses { get; private set; }
     private string? _paintedAppearance;
     private IntPtr _paintedHandle;
     private IntPtr _proofingHandle;
-    private string? _pendingText;
     private string? _pendingAppearance;
     internal int CompletedPaints { get; private set; }
     internal int SuppressedSchedules { get; private set; }
@@ -54,6 +57,12 @@ internal sealed class SyntaxPainter : IDisposable
             Render();
         };
         _editor.HandleCreated += OnEditorHandleCreated;
+        _editor.TextChanged += OnTextChanged;
+    }
+
+    private void OnTextChanged(object? sender, EventArgs e)
+    {
+        if (!_painting) _revision++;
     }
 
     private void OnEditorHandleCreated(object? sender, EventArgs e)
@@ -79,7 +88,7 @@ internal sealed class SyntaxPainter : IDisposable
     private bool NeedsPaint() =>
         _paintedHandle != _editor.Handle ||
         _paintedAppearance != AppearanceKey() ||
-        !string.Equals(_paintedText, _editor.Text, StringComparison.Ordinal);
+        _paintedRevision != _revision;
 
     public void Schedule()
     {
@@ -92,16 +101,15 @@ internal sealed class SyntaxPainter : IDisposable
             return;
         }
         var appearance = AppearanceKey();
-        var text = _editor.Text;
         if (_timer.Enabled && _pendingAppearance == appearance &&
-            string.Equals(_pendingText, text, StringComparison.Ordinal))
+            _pendingRevision == _revision)
         {
             // Stats/caret events do not restart the 290 ms debounce timer.
             SuppressedSchedules++;
             return;
         }
         _timer.Stop();
-        _pendingText = text;
+        _pendingRevision = _revision;
         _pendingAppearance = appearance;
         _timer.Start();
     }
@@ -110,15 +118,26 @@ internal sealed class SyntaxPainter : IDisposable
     {
         if (_disposed || _painting || !_editor.IsHandleCreated) return;
         _timer.Stop();
-        _pendingText = null;
+        _pendingRevision = -1;
         _pendingAppearance = null;
         DisableNativeProofing();
         if (!NeedsPaint()) { SuppressedSchedules++; return; }
         _painting = true;
         try
         {
-            var source = _editor.Text;
             var appearance = AppearanceKey();
+            var highlight = Enabled && IsCode && _editor.TextLength <= MaxHighlightCharacters;
+            if (!highlight && !_hasFormatting)
+            {
+                // Large/plain documents need no full-buffer select/reset if
+                // there is no old syntax coloring to remove.
+                _paintedRevision = _revision;
+                _paintedAppearance = appearance;
+                _paintedHandle = _editor.Handle;
+                CompletedPaints++;
+                return;
+            }
+            var source = highlight ? _editor.Text : "";
             var oldStart = _editor.SelectionStart;
             var oldLength = _editor.SelectionLength;
             var pos = new PointNative();
@@ -129,7 +148,8 @@ internal sealed class SyntaxPainter : IDisposable
             {
                 _editor.SelectAll();
                 _editor.SelectionColor = Theme.Foreground;
-                if (Enabled && IsCode && source.Length <= MaxHighlightCharacters)
+                FormattingPasses++;
+                if (highlight)
                 {
 
                 var language = Enum.TryParse<CodeAnalyzer.Language>(Language,
@@ -148,7 +168,8 @@ internal sealed class SyntaxPainter : IDisposable
                 }
                 // Only actual content/style changes perform a formatting pass.
                 // Selection changes, polling and stats updates are not edits.
-                _paintedText = source;
+                _hasFormatting = highlight;
+                _paintedRevision = _revision;
                 _paintedAppearance = appearance;
                 _paintedHandle = handle;
                 CompletedPaints++;
@@ -185,11 +206,21 @@ internal sealed class SyntaxPainter : IDisposable
         _ => Theme.Foreground
     };
 
+    internal void SuspendPending()
+    {
+        if (_disposed) return;
+        _timer.Stop();
+        _pendingRevision = -1;
+        _pendingAppearance = null;
+    }
+
     public void Dispose()
     {
+        if (_disposed) return;
         _disposed = true;
         _timer.Stop();
         _editor.HandleCreated -= OnEditorHandleCreated;
+        _editor.TextChanged -= OnTextChanged;
         _timer.Dispose();
     }
 }

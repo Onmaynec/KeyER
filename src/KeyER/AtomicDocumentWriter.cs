@@ -8,7 +8,8 @@ namespace KeyER;
 /// </summary>
 internal static class AtomicDocumentWriter
 {
-    internal static void WriteText(string destination, string text)
+    internal static void WriteText(string destination, string text, Encoding? encoding = null,
+        string? expectedStamp = null, bool expectAbsent = false)
     {
         if (string.IsNullOrWhiteSpace(destination))
             throw new ArgumentException("Не указан путь файла.", nameof(destination));
@@ -23,17 +24,25 @@ internal static class AtomicDocumentWriter
         {
             using (var stream = new FileStream(temporary, FileMode.CreateNew,
                 FileAccess.Write, FileShare.None))
-            using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+            using (var writer = new StreamWriter(stream, encoding ?? SourceFileCodec.Utf8))
             {
                 writer.Write(text);
                 writer.Flush();
                 stream.Flush(flushToDisk: true);
             }
 
-            if (File.Exists(full))
+            // Verify the last observed file immediately before replacement.
+            // Never silently overwrite a changed or removed opened document.
+            if (expectedStamp is not null &&
+                (!File.Exists(full) || SourceFileCodec.Stamp(SourceFileCodec.ReadBounded(full)) != expectedStamp))
+                throw new IOException("Файл изменился на диске.");
+            if (expectAbsent && File.Exists(full))
+                throw new IOException("Файл появился после выбора имени.");
+
+            if (expectAbsent) File.Move(temporary, full);
+            else if (expectedStamp is not null || File.Exists(full))
                 File.Replace(temporary, full, destinationBackupFileName: null);
-            else
-                File.Move(temporary, full);
+            else File.Move(temporary, full);
         }
         finally
         {

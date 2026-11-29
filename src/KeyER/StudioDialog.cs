@@ -77,6 +77,41 @@ internal sealed class StudioDialog : Form
         return dialog.ShowDialog(owner) == DialogResult.OK;
     }
 
+    public static DialogResult SaveChanges(IWin32Window owner, string name)
+    {
+        using var dialog = new Form
+        {
+            Text = "KeyER — Несохранённые изменения", ClientSize = new Size(520, 205),
+            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false,
+            MinimizeBox = false, ShowInTaskbar = false, StartPosition = FormStartPosition.CenterParent,
+            BackColor = Theme.Background, ForeColor = Theme.Foreground, Font = Theme.UiFont(9.4F)
+        };
+        using var icon = BrandIcon.Create();
+        dialog.Icon = icon;
+        var card = new StudioCard { Dock = DockStyle.Fill, Padding = new Padding(20) };
+        var title = Theme.Label("Сохранить изменения?", 17F, true);
+        title.Dock = DockStyle.Top; title.Height = 42; title.AutoSize = false;
+        var note = Theme.Label($"Вкладка «{name}» содержит несохранённые изменения.", 9.6F);
+        note.Dock = DockStyle.Fill; note.AutoSize = false; note.AutoEllipsis = true;
+        var actions = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom, Height = 52, FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false, BackColor = Theme.Surface
+        };
+        StudioButton Make(string text, DialogResult result, ButtonTone tone, int width) => new()
+        { Text = text, DialogResult = result, Tone = tone, Width = width, Height = 38 };
+        var cancel = Make("Отмена", DialogResult.Cancel, ButtonTone.Quiet, 106);
+        var discard = Make("Не сохранять", DialogResult.No, ButtonTone.Danger, 137);
+        var save = Make("Сохранить", DialogResult.Yes, ButtonTone.Primary, 123);
+        actions.Controls.AddRange([cancel, discard, save]);
+        dialog.CancelButton = cancel;
+        dialog.AcceptButton = save;
+        card.Controls.Add(note); card.Controls.Add(title); card.Controls.Add(actions);
+        dialog.Controls.Add(card);
+        dialog.Shown += (_, _) => Theme.ApplyWindowFrame(dialog);
+        return dialog.ShowDialog(owner);
+    }
+
     public static void Guide(IWin32Window owner, string start, string pause, string stop)
     {
         var message =

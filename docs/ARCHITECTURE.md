@@ -1,4 +1,4 @@
-# KeyER — устройство приложения (1.4.0)
+# KeyER — устройство приложения (1.5.0)
 
 ## Технологии
 
@@ -12,7 +12,7 @@
 
 | Подсистема | Файлы |
 |---|---|
-| UI и документы | MainForm, MainForm.DocumentUX, SettingsForm, VisualTheme, SyntaxPainter, EditorStatistics, WindowGeometry |
+| UI и документы | MainForm, MainForm.DocumentUX, MainForm.Tabs, MainForm.Search, SnippetSearch, SettingsForm, VisualTheme, SyntaxPainter, EditorStatistics, WindowGeometry |
 | Жизненный цикл | SessionLifecycle, SessionLease |
 | Устройство ввода | TypingEngine, ITypingDevice, WindowsTypingDevice, Native, TargetCompatibility |
 | Text | HumanTextEngine, HumanReview, UnicodeElements |
@@ -20,8 +20,19 @@
 | Humanizer | TypingPlan, HumanizerPlanner, HumanMotorModel, HumanBehaviorModel, KeyboardLayouts |
 | Симуляция | PlanSimulator, MainForm.PlanPreview |
 | Интеграции | IdeBridgeServer, VisualStudioDteSession, extensions/vscode |
-| Сохранность | Model/SettingsStore, AtomicDocumentWriter, SingleInstanceGuard, HotkeyRegistrationCoordinator |
+| Сохранность | Model/SettingsStore, AtomicDocumentWriter, SourceFileCodec, SingleInstanceGuard, HotkeyRegistrationCoordinator |
 | Диагностика | DiagnosticLog, TypingSessionReport, BetaSupportReport |
+
+## Редактор
+
+Каждый DocumentTab владеет своим RichTextBox и SyntaxPainter, метаданными
+файла и режимом. При переключении MainForm меняет активные ссылки, не
+копируя текст и не сбрасывая нативное выделение и историю отмены.
+Во время сессии переключение и редактирование заблокированы.
+Поиск кешируется по ревизии документа и параметрам. SourceFileCodec
+распознаёт BOM, сохраняет формат и вычисляет контрольную сумму файла;
+AtomicDocumentWriter проверяет её непосредственно перед заменой.
+Вкладки живут в памяти только до закрытия приложения.
 
 ## Жизненный цикл
 
@@ -56,7 +67,7 @@ Code строит лексический план, не меняющий исх�
 ## Интеграции IDE
 
 Проверяемый Code — опциональный режим, по умолчанию пустой документ.
-VS Code 1.4.0 использует канал KeyER.IdeBridge.v3 (CurrentUserOnly).
+VS Code 1.4.0 и 1.5.0 используют канал KeyER.IdeBridge.v3 (CurrentUserOnly).
 Расширение range-session отслеживает вставку, защищает префикс/суффикс,
 версию и хеш исходника. inspect читает; complete требует идентификатор
 сверки и ту же версию и вносит только минимальную разрешённую правку.

@@ -140,6 +140,22 @@ internal static partial class Program
                 }
 
                 settings.Close();
+                var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                typeof(MainForm).GetMethod("NewDocument", flags)!.Invoke(main, null);
+                var second = (RichTextBox)typeof(MainForm).GetField("_editor", flags)!.GetValue(main)!;
+                second.Text = "Второй независимый документ";
+                typeof(MainForm).GetMethod("CycleDocument", flags)!.Invoke(main, [-1]);
+                typeof(MainForm).GetMethod("ToggleFind", flags)!.Invoke(main, [true]);
+                typeof(MainForm).GetMethod("ShowReplaceRow", flags)!.Invoke(main, [true]);
+                typeof(MainForm).GetMethod("ChangeEditorZoom", flags)!.Invoke(main, [10]);
+                Application.DoEvents();
+                main.Refresh();
+                Application.DoEvents();
+                using (var bitmap = new Bitmap(main.Width, main.Height))
+                {
+                    main.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                    bitmap.Save(Path.Combine(directory, "KeyER-Editor-Pro.png"));
+                }
                 main.Close();
                 result.TrySetResult(0);
             }
@@ -383,11 +399,10 @@ internal static partial class Program
                 File.WriteAllText(path, "original");
                 using var main = new MainForm();
                 var editor = Descendants(main).OfType<RichTextBox>().Single();
+                var open = typeof(MainForm).GetMethod("OpenDocument",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                open!.Invoke(main, new object[] { path });
                 editor.Text = "updated text with кириллица";
-                var fileField = typeof(MainForm).GetField("_openedFilePath",
-                    System.Reflection.BindingFlags.Instance |
-                    System.Reflection.BindingFlags.NonPublic);
-                fileField!.SetValue(main, path);
                 var save = typeof(MainForm).GetMethod("SaveCurrentSource",
                     System.Reflection.BindingFlags.Instance |
                     System.Reflection.BindingFlags.NonPublic);

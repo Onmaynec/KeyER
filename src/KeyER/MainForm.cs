@@ -18,8 +18,8 @@ public sealed partial class MainForm : Form
     private bool _closing;
     private bool _closeRequested;
 
-    private readonly RichTextBox _editor;
-    private readonly SyntaxPainter _syntaxPainter;
+    private RichTextBox _editor;
+    private SyntaxPainter _syntaxPainter;
     private readonly EditorGutter _gutter;
     private readonly ComboBox _mode;
     private readonly ComboBox _profiles;
@@ -134,7 +134,7 @@ public sealed partial class MainForm : Form
         };
         var wordmark = Theme.Label("KeyER", 20F, true);
         wordmark.Left = 55; wordmark.Top = 1;
-        var version = Theme.Label("STUDIO  /  v1.4.0", 8F, true);
+        var version = Theme.Label("STUDIO  /  v1.5.0", 8F, true);
         version.Left = 57; version.Top = 35;
         version.ForeColor = Theme.Accent; version.Tag = "accent";
         var brandCaption = Theme.Label("ВАШЕ РАБОЧЕЕ ПРОСТРАНСТВО", 8F, true);
@@ -432,12 +432,12 @@ public sealed partial class MainForm : Form
         };
         var findGrid = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, ColumnCount = 7, RowCount = 1,
+            Dock = DockStyle.Fill, ColumnCount = 8, RowCount = 1,
             Margin = Padding.Empty, Padding = Padding.Empty,
             BackColor = Theme.Surface, Tag = "surface"
         };
         findGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        foreach (var width in new float[] { 30, -1, 86, 36, 36, 44, 36 })
+        foreach (var width in new float[] { 30, -1, 72, 34, 34, 39, 36, 34 })
             findGrid.ColumnStyles.Add(width < 0
                 ? new ColumnStyle(SizeType.Percent, 100)
                 : new ColumnStyle(SizeType.Absolute, width));
@@ -494,8 +494,17 @@ public sealed partial class MainForm : Form
         findGrid.Controls.Add(_searchPrevious, 3, 0);
         findGrid.Controls.Add(_searchNext, 4, 0);
         findGrid.Controls.Add(_caseToggle, 5, 0);
-        findGrid.Controls.Add(closeFind, 6, 0);
+        _replaceToggle = new StudioButton
+        {
+            Text = "⇄", Dock = DockStyle.Fill, Tone = ButtonTone.Quiet,
+            Margin = new Padding(1, 3, 1, 3), AccessibleName = "Замена и параметры поиска (Ctrl+H)"
+        };
+        _replaceToggle.Click += (_, _) => ShowReplaceRow(!_replaceRow.Visible);
+        _tips.SetToolTip(_replaceToggle, _replaceToggle.AccessibleName);
+        findGrid.Controls.Add(_replaceToggle, 6, 0);
+        findGrid.Controls.Add(closeFind, 7, 0);
         _searchPanel.Controls.Add(findGrid);
+        CreateReplaceRow();
         _tips.SetToolTip(_searchPrevious, "Предыдущее совпадение (Shift+Enter)");
         _tips.SetToolTip(_searchNext, "Следующее совпадение (Enter)");
         _tips.SetToolTip(_caseToggle, "Учитывать регистр");
@@ -506,61 +515,12 @@ public sealed partial class MainForm : Form
             Dock = DockStyle.Fill, Padding = new Padding(10, 14, 17, 12),
             BackColor = Theme.Input, Tag = "input"
         };
-        _editor = new RichTextBox
-        {
-            Dock = DockStyle.Fill, Multiline = true, AcceptsTab = true,
-            ScrollBars = RichTextBoxScrollBars.Both, WordWrap = false,
-            BorderStyle = BorderStyle.None, DetectUrls = false,
-            HideSelection = false, EnableAutoDragDrop = false,
-            Font = new Font("Cascadia Code", _settings.EditorFontSize),
-            BackColor = Theme.Input, ForeColor = Theme.Foreground,
-            ShortcutsEnabled = true,
-            AccessibleName = "Редактор исходного текста и кода"
-        };
-        _editor.TextChanged += (_, _) =>
-        {
-            if (_syntaxPainter?.IsPainting == true) return;
-            _documentRevision++;
-            if (!_importing) _modified = true;
-            if (_editor.TextLength > 0) _editingBlank = true;
-            RefreshEmptyState();
-            // An old stopped session must not display 17.8% progress on
-            // an empty or newly edited source. Keep the optional old report.
-            if (!_sessions.IsBusy &&
-                _progress is not null && _progress.Value != 0)
-            {
-                ResetSourceProgress();
-                SetStatus("Исходник изменён. Готов к новому запуску.");
-            }
-            _statsTimer.Stop();
-            _statsTimer.Start();
-            _gutter!.Invalidate();
-            UpdateButtons();
-        };
-        _editor.SelectionChanged += (_, _) =>
-        {
-            if (_syntaxPainter?.IsPainting == true) return;
-            UpdateCaret();
-            _gutter!.Invalidate();
-        };
-        _editor.VScroll += (_, _) => _gutter!.Invalidate();
-        _editor.MouseWheel += (_, _) => _gutter!.Invalidate();
-        _editor.KeyDown += (_, e) =>
-        {
-            if (e.Control && e.Shift && e.KeyCode == Keys.S)
-            { SaveSourceAs(); e.SuppressKeyPress = true; }
-            if (e.Control && e.KeyCode == Keys.F)
-            { ToggleFind(show: true); e.SuppressKeyPress = true; }
-            if (e.KeyCode == Keys.Escape && _searchPanel.Visible)
-            { ToggleFind(); e.SuppressKeyPress = true; }
-        };
+        _editor = CreateSourceEditor();
+        WireSourceEditor(_editor);
         AllowDrop = true;
-        _editor.AllowDrop = true;
         _editorSurface.AllowDrop = true;
         DragEnter += FileDragEnter;
         DragDrop += FileDropped;
-        _editor.DragEnter += FileDragEnter;
-        _editor.DragDrop += FileDropped;
         _editorSurface.DragEnter += FileDragEnter;
         _editorSurface.DragDrop += FileDropped;
         _gutter = new EditorGutter { Editor = _editor, Visible = _settings.ShowLineNumbers };
@@ -683,6 +643,8 @@ public sealed partial class MainForm : Form
 
         editorMain.Controls.Add(_editorSurface);
         editorMain.Controls.Add(_searchPanel);
+        editorMain.Controls.Add(CreateDocumentBar());
+        InitializeDocumentTabs();
         editorMain.Controls.Add(separatorTop);
         editorMain.Controls.Add(editorToolbar);
         editorMain.Controls.Add(editorMeta);
@@ -920,9 +882,15 @@ public sealed partial class MainForm : Form
             PersistSettings();
         };
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
-        Disposed += (_, _) => Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        Disposed += (_, _) =>
+        {
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            DisposeDocumentPainters();
+        };
         FormClosing += (_, e) =>
         {
+            if (_documentDialogOpen || _previewOpen || _closingDocuments)
+            { e.Cancel = true; return; }
             if (_sessions.IsBusy)
             {
                 e.Cancel = true;
@@ -932,10 +900,7 @@ public sealed partial class MainForm : Form
             }
             _closeRequested = false;
             if (Environment.GetEnvironmentVariable("KEYER_UI_PREVIEW") != "1" &&
-                _modified && _editor.TextLength > 0 &&
-                !StudioDialog.Confirm(this, "Закрыть KeyER?",
-                    "В редакторе остался несохранённый текст. При закрытии KeyER он будет потерян.\n\n" +
-                    "Можно отменить закрытие и сохранить исходник через Ctrl+S."))
+                !ConfirmCloseDocuments())
             {
                 e.Cancel = true;
                 UpdateButtons();
@@ -946,7 +911,7 @@ public sealed partial class MainForm : Form
             _visualStudioMonitor.Stop();
             _visualStudioMonitor.Dispose();
             _statsTimer.Dispose();
-            _syntaxPainter.Dispose();
+            DisposeDocumentPainters();
             _tips.Dispose();
             _brandIcon?.Dispose();
             _ideBridge.Dispose();
@@ -1012,6 +977,7 @@ public sealed partial class MainForm : Form
 
     private void ToggleFind(bool? show = null)
     {
+        if (DocumentsLocked && show != false) return;
         var visible = show ?? !_searchPanel.Visible;
         _searchPanel.Visible = visible;
         if (visible)
@@ -1023,39 +989,44 @@ public sealed partial class MainForm : Form
             _findField.SelectAll();
             FindInEditor(true, quiet: true);
         }
-        else _editor.Focus();
+        else { ShowReplaceRow(false); _editor.Focus(); }
     }
 
     private void FindInEditor(bool forward, bool quiet = false, bool preserveSelection = false)
     {
-        _search.Update(_editor.Text, _findField.Text, _caseSensitive);
+        if (_editor is null || (DocumentsLocked && !preserveSelection)) return;
+        EnsureSearch();
         var total = _search.Offsets.Count;
         if (total == 0)
         {
-            _findCount.Text = _findField.TextLength == 0 ? "0 из 0" : "Не найдено";
+            _findCount.Text = _search.Error is not null ? "Ошибка" :
+                _findField.TextLength == 0 ? "0 из 0" : "Не найдено";
+            _tips.SetToolTip(_findCount, _search.Error ?? "Совпадений нет");
             _findCount.ForeColor = _findField.TextLength > 0 ? Theme.Danger : Theme.Muted;
             _searchPrevious.Enabled = false;
             _searchNext.Enabled = false;
+            UpdateReplaceButtons();
             return;
         }
         _findCount.ForeColor = Theme.Muted;
+        _tips.SetToolTip(_findCount, _search.Truncated ? "Первые 10 000 совпадений; массовая замена отключена." : "");
         _searchPrevious.Enabled = true;
         _searchNext.Enabled = true;
-        var start = quiet ? _editor.SelectionStart :
-            forward ? _editor.SelectionStart + (_editor.SelectionLength > 0 ? 1 : 0)
-                    : _editor.SelectionStart;
-        var index = _search.Next(start, forward, includeCurrent: quiet);
+        var start = _editor.SelectionStart;
+        var selected = _editor.SelectionLength > 0 && _editor.SelectionLength == _search.LengthAt(start);
+        var index = _search.Next(start, forward, includeCurrent: quiet || !selected);
         if (index >= 0)
         {
             if (!preserveSelection)
             {
-                _editor.Select(index, _search.Length);
+                _editor.Select(index, _search.LengthAt(index));
                 _editor.ScrollToCaret();
             }
             var ordinal = _search.OrdinalAt(index);
             _findCount.Text = $"{ordinal} из {total}" + (_search.Truncated ? "+" : "");
             if (!quiet) _findField.Focus();
         }
+        UpdateReplaceButtons();
     }
 
     private void PasteIntoEditor()
@@ -1279,6 +1250,7 @@ public sealed partial class MainForm : Form
         _syntaxPainter.Schedule();
         UpdateVisualButtons();
         UpdateDocumentChrome();
+        RefreshActiveTab();
         UpdateCaret();
         UpdateEditorViewButtons();
     }
@@ -1312,10 +1284,18 @@ public sealed partial class MainForm : Form
         _profiles.Enabled = !busy;
         _textModeButton.Enabled = !busy;
         _codeModeButton.Enabled = !busy;
-        _saveSource.Enabled = !busy && _editor.TextLength > 0;
+        _saveSource.Enabled = !busy && (_editor.TextLength > 0 || _modified || _openedFilePath is not null);
+        if (_addTab is not null)
+        {
+            _addTab.Enabled = !busy && _documents.Count < MaximumDocuments;
+            _closeTab.Enabled = !busy;
+            _tabList.Enabled = !busy;
+            UpdateZoomButtons();
+        }
         _languagePicker.Enabled = !busy;
         _editor.ReadOnly = busy;
         _findField.Enabled = !busy;
+        UpdateReplaceButtons();
     }
 
     private void SetProgress(int completed, int total)
@@ -1349,7 +1329,7 @@ public sealed partial class MainForm : Form
 
     private void OpenFile()
     {
-        if (_sessions.IsBusy)
+        if (DocumentsLocked)
         {
             SetStatus("Остановите набор перед импортом.");
             return;
@@ -1360,8 +1340,11 @@ public sealed partial class MainForm : Form
             Filter = "Текст и код|*.txt;*.cs;*.py;*.cpp;*.h;*.hpp;*.js;*.ts;*.java;*.go;*.rs;*.html;*.css;*.json;*.xml;*.sql;*.md;*.sh;*.ps1|Все файлы|*.*",
             RestoreDirectory = true
         };
-        if (dialog.ShowDialog(this) == DialogResult.OK)
-            OpenDocument(dialog.FileName);
+        _documentDialogOpen = true;
+        DialogResult result;
+        try { result = dialog.ShowDialog(this); }
+        finally { _documentDialogOpen = false; }
+        if (result == DialogResult.OK) OpenDocument(dialog.FileName);
     }
 
     private void OpenSettings()
@@ -1372,7 +1355,11 @@ public sealed partial class MainForm : Form
             return;
         }
         using var form = new SettingsForm(_settings);
-        if (form.ShowDialog(this) != DialogResult.OK) return;
+        _documentDialogOpen = true;
+        DialogResult settingsResult;
+        try { settingsResult = form.ShowDialog(this); }
+        finally { _documentDialogOpen = false; }
+        if (settingsResult != DialogResult.OK) return;
         var previous = _settings;
         _settings = form.Result;
         if (!RegisterHotkeys(showWarnings: false))
@@ -1390,7 +1377,11 @@ public sealed partial class MainForm : Form
         TopMost = _settings.AlwaysOnTop;
         ApplyCompactLayout();
         RefreshEmptyState();
-        _editor.Font = new Font("Cascadia Code", _settings.EditorFontSize);
+        foreach (var tab in _documents)
+        {
+            tab.Editor.Font = new Font("Cascadia Code", _settings.EditorFontSize);
+            tab.Editor.ZoomFactor = tab.Zoom / 100f;
+        }
         ApplyAppearance();
         UpdateStats();
     }
@@ -1423,7 +1414,7 @@ public sealed partial class MainForm : Form
 
     private async Task StartWithCountdownAsync()
     {
-        if (_previewOpen || _closing || _closeRequested || _editor.TextLength == 0) return;
+        if (_previewOpen || _documentDialogOpen || _closingDocuments || _closing || _closeRequested || _editor.TextLength == 0) return;
         var lease = _sessions.TryBegin(SessionPhase.Countdown);
         if (lease is null) return;
         UpdateButtons();
@@ -1446,7 +1437,7 @@ public sealed partial class MainForm : Form
     private async Task StartNowAsync(IntPtr target, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (_previewOpen || _closing || _closeRequested || _editor.TextLength == 0) return;
+        if (_previewOpen || _documentDialogOpen || _closingDocuments || _closing || _closeRequested || _editor.TextLength == 0) return;
         var lease = _sessions.TryBegin(SessionPhase.Preflight, cancellationToken);
         if (lease is null) return;
         UpdateButtons();
